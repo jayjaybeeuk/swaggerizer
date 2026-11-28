@@ -134,11 +134,15 @@ resolution, that is `in: path | query | header | cookie` and has a `schema` (or 
 exactly one JSON media type — otherwise the parameter is skipped). `required` is honoured for query,
 header and cookie; path parameters are required by definition. `style`/`explode` drive array and
 object decoding, defaulting to `simple` for path/header and `form` + `explode: true` for query/cookie.
+Objects are rebuilt from their serialised form (see [Coercion](#coercion)), not from `key:value`
+pairs; a style this cannot rebuild is reported as `skipped: "object-style"`.
 `header` parameters named `Accept`, `Content-Type` or `Authorization` are ignored, as OAS requires.
 
 **Body.** Present only when the operation declares `requestBody`:
 
-- missing body for a `required: true` request body → `body` / `required`;
+- missing body for a `required: true` request body → `body` / `required`, checked **before** the
+  media type: a spec that declares only `application/x-www-form-urlencoded` still forbids a request
+  with no body and no `Content-Type`;
 - `Content-Type` matching `requestBody.content` (media types compared case-insensitively, `+json`
   suffixes recognised, `*/*` treated as `application/json` — the same rule `normaliseMediaType()` already
   applies to responses);
@@ -164,8 +168,12 @@ path strings, parsed JSON).
 | `array` | `explode: true` | `URLSearchParams.getAll()` (repeated keys) |
 | `array` | `explode: false` | split on `,` (`spaceDelimited`: space, `pipeDelimited`: `\|`) |
 | `array` | header/path | split on `,` |
-| `object` | `explode: false` | split on `,`, then on the first `:` |
-| `object` | `explode: true` (query), `deepObject` | keys are **not** rebuilt into an object — reported as `skipped: "object-style"` (a required `deepObject` with no `name[…]` key is still `required`) |
+| `object` | `simple` / `form`, `explode: false` | split on `,`, then alternate key and value: `R,100,G,200` |
+| `object` | `simple`, `explode: true` | split on `,`, then on the first `=`: `R=100,G=200` |
+| `object` | `form`, `explode: true` (query) | its own parameters: `R=100&G=200`, rebuilt from the schema's declared properties (an object with no declared properties is skipped) |
+| `object` | `cookie` parameters | not rebuilt — reported as `skipped: "object-style"` |
+| `object` | `deepObject` (query) | `filter[R]=100&filter[G]=200` rebuilds `{ R: 100, G: 200 }` |
+| `object` | `label`, `matrix`, other styles | not rebuilt — reported as `skipped: "object-style"` |
 
 `coerceTypes` stays `false` in Ajv: coercion is ours, explicit, and never mutates the request or the
 schema. `useDefaults` stays `false` — a mock must not invent values and then echo them as if the

@@ -6,19 +6,30 @@ name: Release
 #
 # main is protected (PRs only), so nothing is committed back: the version lives in the git tag,
 # on npm and in the GitHub Release notes. package.json stays at 0.0.0-development.
+#
+# The workflow is only half of the setup: npm must trust it. See docs/releasing.md, including the
+# "Allow npm publish" permission that a new trusted publisher does not get by default.
+#
+# Pull requests get a dry run that prints the version and notes the merge would release. It holds
+# no npm credential, so it cannot publish - see the `preview` job.
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
-# One release at a time; a queued run picks up every commit merged meanwhile.
+# One release at a time per ref: a queued run on main picks up every commit merged meanwhile, and a
+# pull request's preview cannot block it.
 concurrency:
-  group: release
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   test:
     name: Test Node ${{ matrix.node-version }} on ${{ matrix.os }}
+    # ci.yml already runs this matrix on pull requests.
+    if: github.event_name != 'pull_request'
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
@@ -33,14 +44,77 @@ jobs:
       - run: npm ci
       - run: npm test
 
+  preview:
+    name: Release dry run (no tag, no publish)
+    # Fork pull requests get a read-only token and no OIDC, so they are skipped rather than failed.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      # semantic-release's own auth probe is a `git push --dry-run` to the release branch; without
+      # write it aborts before it reports a version.
+      contents: write
+      # Posting the computed version as a comment on the pull request (issue #56).
+      pull-requests: write
+      # No `id-token: write`, deliberately. A pull_request run executes the workflow file from the
+      # pull request, so an npm publish credential here would let any branch publish a version
+      # without review. The dry run therefore loads only the analyser and the note generator, which
+      # need no registry access.
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm ci
+      - name: Preview the release this pull request would produce
+        id: preview
+        run: |
+          set -o pipefail
+          npx semantic-release --dry-run --plugins @semantic-release/commit-analyzer,@semantic-release/release-notes-generator 2>&1 | tee "$RUNNER_TEMP/preview.log"
+          # A dry run that reports neither a version nor "no relevant changes" did no work: when its
+          # `git push --dry-run` probe fails (a `contents: write` regression), semantic-release logs
+          # that main is behind and exits 0. That is the failure this job exists to catch, so a
+          # green run must have said one or the other (issue #50).
+          if ! grep -qiE 'the next release version is|there are no relevant changes' "$RUNNER_TEMP/preview.log"; then
+            echo "::error::The dry run reported neither a version nor 'no relevant changes'; semantic-release did not analyse this pull request (check the contents: write permission)."
+            exit 1
+          fi
+          # "There is no previous release, the next release version is X" is the first-release form.
+          version=$(sed -n 's/.*[Tt]he next release version is \([^ ]*\).*/\1/p' "$RUNNER_TEMP/preview.log" | tail -1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # semantic-release stops immediately on pull_request events ("a new version won't be
+          # published"), before it verifies or analyses anything. Present the merge commit as what
+          # it becomes once merged - a push to main - so the version is really calculated from the
+          # commits this pull request adds.
+          GITHUB_EVENT_NAME: push
+          GITHUB_REF: refs/heads/main
+      # One comment per pull request, edited on every push rather than added again (issue #56).
+      - name: Comment the version on the pull request
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.preview.outputs.version }}
+        run: |
+          if [ -n "$VERSION" ]; then
+            body="Merging this pull request would release **$VERSION**."
+          else
+            body="Merging this pull request would not release a version: there are no relevant changes."
+          fi
+          # `--edit-last --create-if-none` keeps it to one comment per pull request.
+          gh pr comment "${{ github.event.pull_request.number }}" --edit-last --create-if-none --body "$body"
+
   release:
     name: Release & Publish to npm
+    if: github.event_name != 'pull_request'
     needs: test
     runs-on: ubuntu-latest
     permissions:
       contents: write
       issues: write
       pull-requests: write
+      # The OIDC token npm exchanges for a short-lived publish credential.
       id-token: write
     steps:
       - uses: actions/checkout@v7
@@ -48,10 +122,42 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 24
           # No shared cache in the publishing job, to avoid cache poisoning.
+      # No npm upgrade here: semantic-release mints the OIDC token itself and hands npm a temporary
+      # .npmrc, so v1.1.0-v1.1.9 published from the runner's npm 10 and the CLI's own OIDC path
+      # (npm 11.5.1+) is never used.
       - run: npm ci
+      # What the registry has right now. A 403 below is then easy to tell apart from a package that
+      # does not exist yet, or one owned by a different account.
+      - name: Show the published versions
+        run: npm view swaggerizer version dist-tags --json || echo "swaggerizer has no published versions yet"
       - name: Semantic Release (Trusted Publishing OIDC)
-        run: npx semantic-release
+        # The token check lives in this step, not a separate one: env is per-step, so only here is
+        # it looking at the environment npm actually publishes with.
+        run: |
+          # npm only falls back to OIDC when it finds no token for the registry. A leftover secret
+          # would silently downgrade the release to token auth, or fail it with a confusing 403 when
+          # that token is missing, expired or read-only.
+          if [ -n "${NODE_AUTH_TOKEN:-}" ] || [ -n "${NPM_TOKEN:-}" ]; then
+            echo "::error::NODE_AUTH_TOKEN/NPM_TOKEN is set for this job; npm would use it instead of OIDC."
+            exit 1
+          fi
+          set -o pipefail
+          status=0
+          npx semantic-release 2>&1 | tee "$RUNNER_TEMP/release.log" || status=$?
+          # semantic-release tags the commit in its `prepare` step, before `npm publish` runs. When
+          # the publish fails, the tag exists with no version behind it and the next run sees
+          # nothing to release. Name the orphaned tag instead of leaving a bare 403 behind
+          # (issue #51).
+          version=$(sed -n 's/.*[Tt]he next release version is \([^ ]*\).*/\1/p' "$RUNNER_TEMP/release.log" | tail -1)
+          if [ -n "$version" ]; then
+            published=$(npm view "swaggerizer@$version" version 2> /dev/null || true)
+            if [ "$published" != "$version" ]; then
+              echo "::error::semantic-release created tag v$version, but npm has no such version. The tag is orphaned: fix the cause, run 'git push --delete origin v$version', then re-run this workflow. See https://github.com/${{ github.repository }}/blob/main/docs/releasing.md#recovering-from-a-failed-publish"
+              exit 1
+            fi
+          fi
+          exit "$status"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

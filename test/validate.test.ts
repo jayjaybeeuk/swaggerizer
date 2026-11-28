@@ -245,23 +245,25 @@ describe("request validation", () => {
     const vR = createValidator(docR, "r", "3.0.3");
     const run = (key: string, extra: Partial<ValidationInput>) => vR.validateRequest(opR(key), { ...input(), ...extra });
 
-    // The operation's optional integer `q` replaces the path item's required string `q`.
-    const ok = run("get:/r", { query: new URLSearchParams("ids=1,2&pipes=3|4&deep[a]=1&t=abc") });
+    // The operation's optional integer `q` replaces the path item's required string `q`. The
+    // exploded form object `filter` is its own query parameter, here `a=1`.
+    const ok = run("get:/r", { query: new URLSearchParams("ids=1,2&pipes=3|4&a=1&deep[a]=1&t=abc") });
     assert.deepEqual(ok.request, []);
-    assert.equal(ok.skipped, "object-style");
-    assert.equal(run("get:/r", { query: new URLSearchParams("q=x&deep[a]=1") }).request[0].location, "query.q");
+    assert.equal(ok.skipped, undefined);
+    assert.equal(run("get:/r", { query: new URLSearchParams("q=x&a=1&deep[a]=1") }).request[0].location, "query.q");
 
     // Non-exploded arrays are split before their items are checked.
-    assert.equal(run("get:/r", { query: new URLSearchParams("ids=1,x&deep[a]=1") }).request[0].location, "query.ids.1");
+    assert.equal(run("get:/r", { query: new URLSearchParams("ids=1,x&a=1&deep[a]=1") }).request[0].location, "query.ids.1");
 
-    // A required deepObject with no `deep[...]` key is still missing.
-    const noDeep = run("get:/r", { query: new URLSearchParams("") });
+    // A required object with no member present is missing, whatever its style.
+    const noDeep = run("get:/r", { query: new URLSearchParams("a=1") });
     assert.deepEqual(noDeep.request.map(issue => issue.location), ["query.deep"]);
+    assert.equal(run("get:/r", { query: new URLSearchParams("deep[a]=1") }).request[0].location, "query.filter");
 
     // JSON `content` parameters are parsed, not split.
-    assert.deepEqual(run("get:/r", { query: new URLSearchParams('j={"x":1}&deep[a]=1') }).request, []);
-    assert.equal(run("get:/r", { query: new URLSearchParams('j={"y":1}&deep[a]=1') }).request[0].location, "query.j.x");
-    assert.equal(run("get:/r", { query: new URLSearchParams("j={nope&deep[a]=1") }).request[0].keyword, "parse");
+    assert.deepEqual(run("get:/r", { query: new URLSearchParams('j={"x":1}&a=1&deep[a]=1') }).request, []);
+    assert.equal(run("get:/r", { query: new URLSearchParams('j={"y":1}&a=1&deep[a]=1') }).request[0].location, "query.j.x");
+    assert.equal(run("get:/r", { query: new URLSearchParams("j={nope&a=1&deep[a]=1") }).request[0].keyword, "parse");
 
     // Multipart and text bodies are skipped, even though they are not JSON.
     const multipart = run("post:/upload", {
@@ -293,6 +295,187 @@ describe("request validation", () => {
     assert.equal(matchesIgnore(["listThings"], operation("get:/things")), true);
     assert.equal(matchesIgnore(undefined, operation("get:/things")), false);
     assert.deepEqual(unmatchedIgnore(["nope"], operations), ["nope"]);
+  });
+});
+
+describe("object parameter serialisation (#36)", () => {
+  const docObjects: any = {
+    openapi: "3.0.3",
+    info: { title: "Objects", version: "1.0.0" },
+    paths: {
+      "/objects/{coords}/{labels}": {
+        get: {
+          operationId: "objects",
+          parameters: [
+            {
+              name: "coords",
+              in: "path",
+              required: true,
+              schema: { type: "object", required: ["R", "G"], properties: { R: { type: "integer" }, G: { type: "integer" } } }
+            },
+            {
+              name: "labels",
+              in: "path",
+              required: true,
+              explode: true,
+              schema: { type: "object", properties: { R: { type: "integer" }, G: { type: "integer" } } }
+            },
+            { name: "x-coords", in: "header", schema: { type: "object", properties: { R: { type: "integer" } } } },
+            {
+              name: "filter",
+              in: "query",
+              required: true,
+              explode: false,
+              schema: { type: "object", required: ["R"], properties: { R: { type: "integer" }, G: { type: "integer" } } }
+            },
+            {
+              name: "spread",
+              in: "query",
+              required: true,
+              schema: { type: "object", required: ["R"], properties: { R: { type: "integer" } } }
+            },
+            {
+              name: "deep",
+              in: "query",
+              style: "deepObject",
+              required: true,
+              schema: { type: "object", required: ["R"], properties: { R: { type: "integer" } } }
+            }
+          ],
+          responses: { "200": { description: "ok" } }
+        }
+      },
+      "/labelled/{coords}": {
+        get: {
+          operationId: "labelled",
+          parameters: [{ name: "coords", in: "path", required: true, style: "label", schema: { type: "object" } }],
+          responses: { "200": { description: "ok" } }
+        }
+      }
+    }
+  };
+  const operationsObjects = buildCatalogue(docObjects, "objects");
+  const opObjects = (key: string) => operationsObjects.find(op => op.key === key)!;
+  const vObjects = createValidator(docObjects, "objects", "3.0.3");
+  const run = (key: string, extra: Partial<ValidationInput>) =>
+    vObjects.validateRequest(opObjects(key), { ...input(), ...extra });
+
+  test("rebuilds path, header and query objects from their serialised values", () => {
+    const summary = run("get:/objects/{coords}/{labels}", {
+      params: { coords: "R,100,G,200", labels: "R=100,G=200" },
+      headers: { "x-coords": "R,10" },
+      query: new URLSearchParams("filter=R,5,G,6&R=7&deep[R]=8")
+    });
+    assert.deepEqual(summary.request, []);
+    assert.equal(summary.skipped, undefined);
+  });
+
+  test("reports an invalid or missing member, not just a missing parameter", () => {
+    const invalid = run("get:/objects/{coords}/{labels}", {
+      params: { coords: "R,100,G,nope", labels: "R=100,G=200" },
+      query: new URLSearchParams("filter=R,5&R=7&deep[R]=8")
+    });
+    assert.equal(invalid.request[0].location, "path.coords.G");
+    assert.equal(invalid.request[0].keyword, "type");
+
+    const missingMember = run("get:/objects/{coords}/{labels}", {
+      params: { coords: "R,100,G,200", labels: "R=100,G=200" },
+      query: new URLSearchParams("filter=G,6&R=7&deep[R]=8")
+    });
+    assert.deepEqual(missingMember.request.map(issue => issue.location), ["query.filter.R"]);
+
+    // No member at all is a missing parameter, copy and all.
+    const missingObject = run("get:/objects/{coords}/{labels}", {
+      params: { coords: "R,100,G,200", labels: "R=100,G=200" },
+      query: new URLSearchParams("R=7&deep[R]=8")
+    });
+    assert.deepEqual(missingObject.request.map(issue => issue.location), ["query.filter"]);
+    assert.equal(missingObject.request[0].keyword, "required");
+  });
+
+  test("skips a style it cannot rebuild", () => {
+    const summary = run("get:/labelled/{coords}", { params: { coords: ".R,100" } });
+    assert.deepEqual(summary.request, []);
+    assert.equal(summary.skipped, "object-style");
+  });
+});
+
+describe("OAS 3.0 boolean exclusive bounds (#37)", () => {
+  test("converts exclusiveMinimum/Maximum into the numeric draft-07 form", () => {
+    const docExclusive: any = {
+      openapi: "3.0.3",
+      info: { title: "Exclusive", version: "1.0.0" },
+      paths: {
+        "/exclusive": {
+          get: {
+            operationId: "exclusive",
+            parameters: [
+              { name: "n", in: "query", schema: { type: "integer", minimum: 0, exclusiveMinimum: true } },
+              { name: "m", in: "query", schema: { type: "number", maximum: 10, exclusiveMaximum: true } },
+              { name: "o", in: "query", schema: { type: "integer", minimum: 1, exclusiveMinimum: false } }
+            ],
+            responses: { "200": { description: "ok" } }
+          }
+        }
+      }
+    };
+    const opExclusive = buildCatalogue(docExclusive, "exclusive").find(entry => entry.key === "get:/exclusive")!;
+    const vExclusive = createValidator(docExclusive, "exclusive", "3.0.3");
+    const run = (query: string) => vExclusive.validateRequest(opExclusive, input({ query: new URLSearchParams(query) }));
+
+    const valid = run("n=1&m=9&o=1");
+    assert.deepEqual(valid.request, []);
+    assert.equal(valid.skipped, undefined);
+
+    const min = run("n=0&m=9&o=1");
+    assert.equal(min.request[0].location, "query.n");
+    assert.equal(min.request[0].keyword, "exclusiveMinimum");
+
+    const max = run("n=1&m=10&o=1");
+    assert.equal(max.request[0].location, "query.m");
+    assert.equal(max.request[0].keyword, "exclusiveMaximum");
+
+    // `exclusiveMinimum: false` leaves the plain bound in force.
+    const plain = run("n=1&m=9&o=0");
+    assert.equal(plain.request[0].location, "query.o");
+    assert.equal(plain.request[0].keyword, "minimum");
+  });
+});
+
+describe("required body with a non-JSON media type (#38)", () => {
+  test("reports the missing body before the media type is considered", () => {
+    const docBody: any = {
+      openapi: "3.0.3",
+      info: { title: "Body", version: "1.0.0" },
+      paths: {
+        "/form-only": {
+          post: {
+            operationId: "formOnly",
+            requestBody: {
+              required: true,
+              content: {
+                "application/x-www-form-urlencoded": {
+                  schema: { type: "object", required: ["count"], properties: { count: { type: "integer" } } }
+                }
+              }
+            },
+            responses: { "200": { description: "ok" } }
+          }
+        }
+      }
+    };
+    const opBody = buildCatalogue(docBody, "body").find(entry => entry.key === "post:/form-only")!;
+    const vBody = createValidator(docBody, "body", "3.0.3");
+
+    const missing = vBody.validateRequest(opBody, input());
+    assert.equal(missing.request[0].location, "body");
+    assert.equal(missing.request[0].keyword, "required");
+    assert.equal(missing.skipped, undefined);
+
+    // A body that is present but not something the tool can read stays skipped.
+    const unreadable = vBody.validateRequest(opBody, input({ body: "count=1", contentType: "text/plain" }));
+    assert.deepEqual(unreadable.request, []);
+    assert.equal(unreadable.skipped, "unsupported-media-type");
   });
 });
 

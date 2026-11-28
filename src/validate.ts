@@ -20,8 +20,6 @@ const MAX_ISSUES = 20;
 const IGNORED_HEADER_PARAMS = new Set(["accept", "content-type", "authorization"]);
 const PARAM_LOCATIONS = new Set(["path", "query", "header", "cookie"]);
 
-const SKIP = Symbol("swaggerizer-skip");
-
 export interface ValidationInput {
   /** Path parameters, already extracted for the matched route. */
   params: Record<string, string>;
@@ -115,6 +113,32 @@ function withoutReadOnlyRequired(node: any, doc: any): any {
   return out;
 }
 
+/**
+ * OAS 3.0 and Swagger 2 spell exclusivity as a boolean next to the bound: `minimum: 0` with
+ * `exclusiveMinimum: true`. Draft-07 (the dialect those documents are validated with) only knows
+ * the numeric form, so the boolean form used to make the schema uncompilable and the parameter
+ * silently unchecked.
+ */
+function withNumericExclusive(node: any): any {
+  if (Array.isArray(node)) return node.map(withNumericExclusive);
+  if (!node || typeof node !== "object") return node;
+  const out: Record<string, any> = {};
+  for (const [key, value] of Object.entries(node)) out[key] = withNumericExclusive(value);
+  for (const [flag, bound] of [
+    ["exclusiveMinimum", "minimum"],
+    ["exclusiveMaximum", "maximum"]
+  ] as const) {
+    if (out[flag] === true) {
+      if (typeof out[bound] === "number") out[flag] = out[bound];
+      else delete out[flag];
+      delete out[bound];
+    } else if (out[flag] === false) {
+      delete out[flag];
+    }
+  }
+  return out;
+}
+
 /** Points a schema's internal refs at the registered document so it can be compiled standalone. */
 function withBaseRefs(value: any, base: string): any {
   if (Array.isArray(value)) return value.map(entry => withBaseRefs(entry, base));
@@ -126,9 +150,14 @@ function withBaseRefs(value: any, base: string): any {
   return out;
 }
 
+/** OAS 3.1 is JSON Schema 2020-12; everything else (3.0 and converted Swagger 2) is draft-07. */
+function isDraft07(specVersion?: string): boolean {
+  return !(typeof specVersion === "string" && /^3\.[1-9]/.test(specVersion));
+}
+
 function createAjv(specVersion?: string): any {
-  // OAS 3.1 is JSON Schema 2020-12, where `exclusiveMinimum` is a number; draft-07 would reject it.
-  const Ctor: any = typeof specVersion === "string" && /^3\.[1-9]/.test(specVersion) ? Ajv2020 : Ajv;
+  // Draft-07 would reject 3.1's numeric `exclusiveMinimum`, and 2020-12 misreads 3.0's boolean one.
+  const Ctor: any = isDraft07(specVersion) ? Ajv : Ajv2020;
   const ajv = new Ctor({
     strict: false,
     allErrors: true,
@@ -165,22 +194,81 @@ function arrayDelimiter(style: string): string {
   return ",";
 }
 
-/**
- * Exploded `form` objects arrive as their own top-level keys (`?a=1&b=2`) and `deepObject` as
- * `name[key]=…`. Neither is rebuilt here, so such parameters are reported as skipped, not failed.
- */
-function isSpreadObject(param: ParamPlan, type: string | undefined): boolean {
-  return (
-    !param.json &&
-    type === "object" &&
-    (param.in === "query" || param.in === "cookie") &&
-    ((param.style === "form" && param.explode) || param.style === "deepObject")
-  );
+type CollectedObject = Record<string, unknown> | "unsupported";
+
+/** Coerces one object member with the schema declared for that member, if there is one. */
+function coerceProperty(doc: any, schema: any, key: string, raw: string): unknown {
+  const declared = schema?.properties?.[key];
+  const additional = schema?.additionalProperties;
+  return coerceScalar(doc, raw, declared ?? (additional && typeof additional === "object" ? additional : undefined));
 }
 
-function hasDeepObjectKeys(query: URLSearchParams, name: string): boolean {
-  for (const key of query.keys()) if (key.startsWith(`${name}[`)) return true;
-  return false;
+/** `R,100,G,200` → `{ R: 100, G: 200 }`: the non-exploded serialisation of every object style. */
+function pairsObject(doc: any, schema: any, raw: string): Record<string, unknown> {
+  const tokens = raw.split(",").map(part => part.trim());
+  const value: Record<string, unknown> = {};
+  for (let index = 0; index < tokens.length; index += 2) {
+    const key = tokens[index];
+    if (key !== "") value[key] = coerceProperty(doc, schema, key, tokens[index + 1] ?? "");
+  }
+  return value;
+}
+
+/** `R=100,G=200` → `{ R: 100, G: 200 }`: the exploded `simple` serialisation. */
+function labelledObject(doc: any, schema: any, raw: string): Record<string, unknown> {
+  const value: Record<string, unknown> = {};
+  for (const token of raw.split(",").map(part => part.trim())) {
+    if (token === "") continue;
+    const at = token.indexOf("=");
+    const key = at < 0 ? token : token.slice(0, at).trim();
+    value[key] = coerceProperty(doc, schema, key, at < 0 ? "" : token.slice(at + 1).trim());
+  }
+  return value;
+}
+
+/**
+ * Rebuilds an object parameter the way OpenAPI serialises one:
+ * - `simple` / `form`, `explode: false` → `R,100,G,200`
+ * - `simple`, `explode: true` → `R=100,G=200`
+ * - `form`, `explode: true` in a query → its own `R=100` parameters
+ * - `deepObject` in a query → `filter[R]=100`
+ *
+ * Anything else (cookie objects, `label`, `matrix`) is reported as skipped, not failed.
+ */
+function collectObject(doc: any, param: ParamPlan, input: ValidationInput, schema: any): CollectedObject {
+  if (param.in === "cookie") return "unsupported";
+  if (param.style === "deepObject") {
+    if (param.in !== "query") return "unsupported";
+    const value: Record<string, unknown> = {};
+    const prefix = `${param.name}[`;
+    for (const [key, raw] of input.query.entries()) {
+      if (!key.startsWith(prefix) || !key.endsWith("]")) continue;
+      const property = key.slice(prefix.length, -1);
+      value[property] = coerceProperty(doc, schema, property, raw);
+    }
+    return value;
+  }
+  if (param.in === "query") {
+    if (param.style !== "form") return "unsupported";
+    if (!param.explode) {
+      const raw = input.query.get(param.name);
+      return raw === null ? {} : pairsObject(doc, schema, raw);
+    }
+    // An exploded object is its own parameters, so only declared members can be told apart from
+    // unrelated query parameters.
+    const names = Object.keys(schema?.properties ?? {});
+    if (names.length === 0) return "unsupported";
+    const value: Record<string, unknown> = {};
+    for (const name of names) {
+      const raw = input.query.get(name);
+      if (raw !== null) value[name] = coerceProperty(doc, schema, name, raw);
+    }
+    return value;
+  }
+  if (param.style !== "simple") return "unsupported";
+  const raw = param.in === "path" ? input.params[param.name] : headerValue(input.headers, param.name);
+  if (!raw) return {};
+  return param.explode ? labelledObject(doc, schema, raw) : pairsObject(doc, schema, raw);
 }
 
 /** The value a parameter arrived as: repeated query keys for arrays, the last cookie for scalars. */
@@ -217,7 +305,7 @@ function coerceScalar(doc: any, value: string, schemaIn: any): unknown {
  * HTTP hands us strings; the spec talks in types. Validation runs against a coerced copy, so
  * handlers keep receiving exactly what they always did.
  */
-function coerceParam(doc: any, param: ParamPlan, raw: string | string[], summary: ValidationSummary): unknown {
+function coerceParam(doc: any, param: ParamPlan, raw: string | string[]): unknown {
   const { node: schema } = deref(doc, param.schema);
   const type = typeOf(schema);
   if (type === "array") {
@@ -230,25 +318,6 @@ function coerceParam(doc: any, param: ParamPlan, raw: string | string[], summary
         : raw.flatMap(value => split(value, arrayDelimiter(param.style)))
       : split(String(raw), ",");
     return values.map(value => coerceScalar(doc, value, schema?.items));
-  }
-  if (type === "object") {
-    if (Array.isArray(raw)) return raw;
-    if (isSpreadObject(param, type)) {
-      summary.skipped ??= "object-style";
-      return SKIP;
-    }
-    const out: Record<string, unknown> = {};
-    for (const pair of String(raw).split(",")) {
-      if (pair === "") continue;
-      const at = pair.indexOf(":");
-      if (at < 0) {
-        out[pair.trim()] = true;
-      } else {
-        const key = pair.slice(0, at).trim();
-        out[key] = coerceScalar(doc, pair.slice(at + 1).trim(), schema?.properties?.[key] ?? schema?.additionalProperties);
-      }
-    }
-    return out;
   }
   return Array.isArray(raw) ? raw[raw.length - 1] : coerceScalar(doc, String(raw), schema);
 }
@@ -394,8 +463,14 @@ export function formatIssues(issues: ValidationIssue[]): string {
 export function createValidator(doc: any, specId: string, specVersion?: string): Validator {
   const base = `urn:swaggerizer:${encodeURIComponent(specId)}`;
   const ajv = createAjv(specVersion);
+  const draft07 = isDraft07(specVersion);
+  // The rewrite has to happen in the registered document and in every schema compiled against it.
+  const prepare = (value: any) => {
+    const nullable = withoutNullable(value);
+    return draft07 ? withNumericExclusive(nullable) : nullable;
+  };
   try {
-    ajv.addSchema(withoutReadOnlyRequired(withoutNullable(structuredClone(doc)), doc), base);
+    ajv.addSchema(withoutReadOnlyRequired(prepare(structuredClone(doc)), doc), base);
   } catch {
     // A document Ajv refuses to register simply leaves every check skipped, never the mock broken.
   }
@@ -406,7 +481,7 @@ export function createValidator(doc: any, specId: string, specVersion?: string):
   function compile(schema: any): ValidateFn | undefined {
     try {
       // Inline operation schemas get the same rewrites as the registered document.
-      return ajv.compile(withBaseRefs(withoutReadOnlyRequired(withoutNullable(schema), doc), base)) as ValidateFn;
+      return ajv.compile(withBaseRefs(withoutReadOnlyRequired(prepare(schema), doc), base)) as ValidateFn;
     } catch {
       return undefined;
     }
@@ -488,18 +563,28 @@ export function createValidator(doc: any, specId: string, specVersion?: string):
     for (const param of plan.params) {
       const { node: schema } = deref(doc, param.schema);
       const type = typeOf(schema);
-      if (isSpreadObject(param, type)) {
-        // `deepObject` keys can at least be seen; exploded form objects cannot be told from other keys.
-        const deep = param.style === "deepObject" && param.in === "query";
-        const present = deep && hasDeepObjectKeys(input.query, param.name);
-        if (deep && !present && param.required) {
-          add(summary, {
-            location: `${param.in}.${param.name}`,
-            message: `must have required parameter '${param.name}'`,
-            keyword: "required"
-          });
-        } else if (present || param.required) {
+      if (type === "object" && !param.json) {
+        const collected = collectObject(doc, param, input, schema);
+        if (collected === "unsupported") {
           summary.skipped ??= "object-style";
+          continue;
+        }
+        if (Object.keys(collected).length === 0) {
+          if (param.required) {
+            add(summary, {
+              location: `${param.in}.${param.name}`,
+              message: `must have required parameter '${param.name}'`,
+              keyword: "required"
+            });
+          }
+          continue;
+        }
+        if (param.problem) {
+          summary.skipped ??= param.problem;
+          continue;
+        }
+        for (const error of runCheck(param.validate, collected)) {
+          add(summary, issueFromError(error, `${param.in}.${param.name}`));
         }
         continue;
       }
@@ -529,9 +614,8 @@ export function createValidator(doc: any, specId: string, specVersion?: string):
           continue;
         }
       } else {
-        value = coerceParam(doc, param, raw as string | string[], summary);
+        value = coerceParam(doc, param, raw as string | string[]);
       }
-      if (value === SKIP) continue;
       for (const error of runCheck(param.validate, value)) {
         add(summary, issueFromError(error, `${param.in}.${param.name}`));
       }
@@ -540,15 +624,15 @@ export function createValidator(doc: any, specId: string, specVersion?: string):
     if (plan.body) {
       const actual = normaliseContentType(input.contentType);
       const mediaKey = matchMediaType(Object.keys(plan.body.content), actual);
-      if (!mediaKey || !readableMediaType(actual)) {
+      // A missing required body is reported before the media type is considered: a spec that only
+      // declares a form (or any other non-JSON type) still forbids a request with no body at all.
+      if (input.body === undefined && !input.bodyError && plan.body.required) {
+        add(summary, { location: "body", message: "must have a request body", keyword: "required" });
+      } else if (!mediaKey || !readableMediaType(actual)) {
         summary.skipped ??= "unsupported-media-type";
       } else if (input.bodyError) {
         add(summary, { location: "body", message: input.bodyError, keyword: "parse" });
-      } else if (input.body === undefined) {
-        if (plan.body.required) {
-          add(summary, { location: "body", message: "must have a request body", keyword: "required" });
-        }
-      } else {
+      } else if (input.body !== undefined) {
         const schema = plan.body.content[mediaKey]?.schema;
         const check = schema ? bodyCheck(op, mediaKey, schema) : undefined;
         if (schema && !check) {

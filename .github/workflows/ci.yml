@@ -35,3 +35,24 @@ jobs:
 
       - name: Generated example is up to date with its specs
         run: node dist/cli.js diff --folder ./example_specs --output ./example_generated --fail-on any
+
+  # Workflow YAML is otherwise only checked when a run starts, so a malformed `${{ }}` expression or
+  # a quoting bug in an inline script used to cost a release cycle to discover (issue #53).
+  workflows:
+    name: Lint workflows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install actionlint
+        # Pinned, so a new actionlint release cannot turn this job red on its own.
+        run: bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash) 1.7.12
+
+      - name: Lint workflows (actionlint and shellcheck)
+        run: |
+          # actionlint only passes `run:` scripts to shellcheck when shellcheck is on PATH.
+          command -v shellcheck > /dev/null || sudo apt-get install -y shellcheck
+          ./actionlint -color
