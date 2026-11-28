@@ -383,6 +383,8 @@ Petstore (1.0.0 → 1.1.0)
 
 If any change reaches `--fail-on` (default `breaking`), `generate` asks before writing anything. Pass `--yes` to accept the changes. In a non-interactive shell it stops with exit code 1. `swaggerizer diff` prints the same report without writing anything, and `--json` gives machine-readable output.
 
+If orval fails for a spec (a bad `orval` override, an invalid spec…), `generate` keeps going with the other specs but leaves that spec's `swaggerizer.contract.json`, its wrapper and `index.ts` as they were, so the next `diff` still shows the change. It ends with exit code 1 and names the specs that failed.
+
 What is checked, judged from the point of view of code using the generated client:
 
 | Change | Severity |
