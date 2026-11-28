@@ -46,6 +46,27 @@ The token permission (`id-token: write`) and the npm trust must both be present.
 uses OIDC when no registry token is configured, which is why the release job fails fast if
 `NODE_AUTH_TOKEN` or `NPM_TOKEN` is set.
 
+## Pull-request preview
+
+Every pull request runs the release dry run: `semantic-release --dry-run` on the merge commit,
+which prints the version and notes the merge would produce, then stops before tagging. Two things
+make that work, both in `publish.yml`:
+
+- semantic-release refuses to run on `pull_request` events ("a new version won't be published")
+  before it analyses anything, so the job tells it the run is a push to `main`. The version is then
+  calculated from the commits the pull request adds, exactly as it would be after merging.
+- The job holds no `id-token`, so it cannot publish: a `pull_request` run executes the workflow file
+  from the pull request, and a publish credential there would let any branch ship a version without
+  review. For the same reason it loads only the analyser and note generator.
+
+What the preview proves: the commit types are right, the branch is configured, a version would be
+released, and the notes read correctly.
+
+What it cannot prove: whether npm will accept the publish. The trusted-publishing check semantic-
+release performs is the token *exchange*, which succeeds even when the publisher is only allowed to
+stage (the failure appears later, on the `PUT`). No dry run can see that, so it remains the release
+job's job — with the recovery below when it fails.
+
 ## Recovering from a failed publish
 
 semantic-release creates the git tag in its `prepare` step, *before* `npm publish` runs. When the
