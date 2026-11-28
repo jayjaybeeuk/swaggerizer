@@ -100,6 +100,46 @@ describe("orval generation with contract gating", () => {
   });
 });
 
+describe("orval failures", () => {
+  test("a spec orval cannot generate fails without advancing its snapshot, wrapper or the index", async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "swaggerizer-gen-fail-"));
+    const out = path.join(tmp, "api");
+    const petstore = path.join(tmp, "petstore.yaml");
+    const orders = path.join(tmp, "orders.yaml");
+    await fs.copyFile(path.join(specs, "petstore.yaml"), petstore);
+    await fs.copyFile(path.join(specs, "orders.yaml"), orders);
+
+    const first = await generate({ config: { specs: { petstore: { file: petstore } } }, output: out, silent: true });
+    assert.deepEqual(first.failed, []);
+    const snapshotFile = path.join(out, "petstore", CONTRACT_FILE);
+    const wrapperFile = path.join(out, "petstore", "swaggerizer.ts");
+    const indexFile = path.join(out, "index.ts");
+    const [snapshot, wrapper, index] = await Promise.all([snapshotFile, wrapperFile, indexFile].map(f => fs.readFile(f, "utf8")));
+
+    // The spec changes and orval is pointed at a mutator that doesn't exist: orval logs the
+    // error and resolves, so this must be caught rather than reported as "Done".
+    await fs.copyFile(path.join(next, "petstore.yaml"), petstore);
+    const mutator = { path: path.join(tmp, "does-not-exist.ts"), name: "request" };
+    const result = await generate({
+      config: { specs: { petstore: { file: petstore, orval: { override: { mutator } } }, orders: { file: orders } } },
+      output: out,
+      silent: true,
+      yes: true
+    });
+
+    assert.equal(result.skipped, false);
+    assert.deepEqual(result.failed.map(f => f.id), ["petstore"]);
+    assert.match(result.failed[0].error, /does-not-exist\.ts/);
+    assert.deepEqual(result.generated, ["orders"], "the other specs still generate");
+    assert.ok(existsSync(path.join(out, "orders", "orders.ts")));
+    assert.equal(await fs.readFile(snapshotFile, "utf8"), snapshot, "snapshot not advanced");
+    assert.equal(await fs.readFile(wrapperFile, "utf8"), wrapper, "wrapper not rewritten");
+    assert.equal(await fs.readFile(indexFile, "utf8"), index, "index not rewritten");
+    const { reports } = await checkChanges(petstore, out);
+    assert.ok(reports.find(r => r.specId === "petstore")!.counts.breaking > 0, "the change is still reported by diff");
+  });
+});
+
 describe("spec ids from --folder and the config", () => {
   let tmp: string;
   const emptySpec = 'openapi: 3.0.3\ninfo: { title: Pets, version: "2.0.0" }\npaths: {}\n';

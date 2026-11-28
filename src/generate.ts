@@ -57,6 +57,8 @@ export interface GenerateResult {
   reports: ChangeReport[];
   /** Spec ids whose code was (re)generated. */
   generated: string[];
+  /** Specs orval could not generate. Their snapshot, wrapper and the aggregate index were left untouched. */
+  failed: Array<{ id: string; error: string }>;
   /** True when generation was skipped (check mode, or changes were not confirmed). */
   skipped: boolean;
   blocked: boolean;
@@ -243,10 +245,12 @@ async function runOrval(spec: AnalysedSpec & { config: SpecConfig }, dir: string
   const input = tmp ? path.join(tmp, `${spec.id}.json`) : spec.file;
   if (tmp) fs.writeFileSync(input, JSON.stringify(spec.raw));
   try {
+    // Without throwOnError orval logs a failure and resolves, which would let a spec with no
+    // client advance its contract snapshot and hide the change from the next `diff`.
     await generate(
       { input: { target: input }, output },
       process.cwd(),
-      { logLevel: options.silent ? "silent" : "warn" }
+      { logLevel: options.silent ? "silent" : "warn", throwOnError: true }
     );
   } finally {
     if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
@@ -391,25 +395,35 @@ export async function generate(options: GenerateOptions): Promise<GenerateResult
   for (const report of reports) say(formatReport(report, { color: options.color, verbose: options.verbose }) + "\n");
 
   const blocked = reports.some(r => exceedsThreshold(r, failOn));
-  if (options.check) return { reports, generated: [], skipped: true, blocked };
+  if (options.check) return { reports, generated: [], failed: [], skipped: true, blocked };
 
   if (blocked && !options.yes) {
     const ok = options.confirm ? await options.confirm(reports) : false;
     if (!ok) {
       say(`Generation cancelled: contract changes at or above '${failOn}' were not confirmed. Re-run with --yes to accept them.`);
-      return { reports, generated: [], skipped: true, blocked };
+      return { reports, generated: [], failed: [], skipped: true, blocked };
     }
   }
 
   const saved = options.stateFile ? readJson<{ scenarios?: ScenarioMap }>(options.stateFile)?.scenarios : undefined;
   const generated: string[] = [];
+  const failed: GenerateResult["failed"] = [];
   const entries: Array<{ id: string; clientModule: string | undefined }> = [];
 
   for (const spec of specs) {
     const { dir, mocksDir } = outputDirs(spec.id, output, spec.config);
     for (const warning of spec.warnings.filter(w => /matches no operation/.test(w))) say(`  ! ${spec.id}: ${warning}`);
     say(`Generating ${spec.id} → ${path.relative(process.cwd(), dir) || dir}`);
-    const orvalOutput = await runOrval(spec, dir, options);
+    let orvalOutput: Record<string, unknown>;
+    try {
+      orvalOutput = await runOrval(spec, dir, options);
+    } catch (err: any) {
+      // Leave this spec's snapshot and wrapper as they were and carry on with the other specs.
+      const error = err?.message ? String(err.message) : String(err);
+      failed.push({ id: spec.id, error });
+      say(`  ✗ ${spec.id}: orval failed – ${error}`);
+      continue;
+    }
     if (mocksDir !== dir) {
       if (orvalOutput.mode === "split") moveMocks(spec.id, dir, mocksDir);
       else say(`  ! ${spec.id}: mocksOutput only works with orval mode "split"; mocks left in ${dir}.`);
@@ -458,6 +472,17 @@ export async function generate(options: GenerateOptions): Promise<GenerateResult
     say(`  ${orphan.specId}: spec file removed — ${path.relative(process.cwd(), dir) || dir} is no longer used and can be deleted.`);
   }
 
+  if (failed.length) {
+    // A partial index would silently drop the failed specs' exports, so keep the previous one.
+    if (!options.silent) {
+      console.error(
+        `Failed: orval could not generate ${failed.length} spec(s): ${failed.map(f => f.id).join(", ")}. ` +
+          `Their contract snapshots and ${INDEX_FILE} were not updated.` +
+          (generated.length ? ` ${generated.length} other spec(s) generated.` : "")
+      );
+    }
+    return { reports, generated, failed, skipped: false, blocked };
+  }
   if (entries.length) {
     fs.mkdirSync(output, { recursive: true });
     fs.writeFileSync(path.join(output, INDEX_FILE), renderIndex(entries, runtimeImportFor(runtimeImport, output)));
@@ -465,5 +490,5 @@ export async function generate(options: GenerateOptions): Promise<GenerateResult
   say(entries.length === generated.length
     ? `Done: ${generated.length} spec(s) generated in ${path.relative(process.cwd(), output) || output}`
     : `Done: ${generated.length} spec(s) generated.`);
-  return { reports, generated, skipped: false, blocked };
+  return { reports, generated, failed, skipped: false, blocked };
 }

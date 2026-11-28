@@ -144,7 +144,7 @@ export async function run(argv = process.argv): Promise<void> {
           color: useColor,
           confirm
         });
-        if (result.skipped) process.exitCode = 1;
+        if (result.skipped || result.failed.length) process.exitCode = 1;
       }
     )
     .command(
