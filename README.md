@@ -30,13 +30,13 @@ You also regenerate client code whenever the backend team updates the spec. Swag
 
 ## Install
 
-You need Node.js 20 or later.
+You need Node.js 22.19.0 or later (orval and @apidevtools/swagger-parser require it).
 
 ```bash
 npm install --save-dev swaggerizer
 ```
 
-That's enough for the mock server (`serve`), `diff` and `pull`. If you'll use `generate`, also add [MSW](https://mswjs.io) and [faker](https://fakerjs.dev), because the code it writes imports them:
+That's enough for the mock server (`serve`), `diff` and `pull`. If you'll use `generate`, also add [MSW](https://mswjs.io) (2.2.0 or later) and [faker](https://fakerjs.dev), because the code it writes imports them:
 
 ```bash
 npm install --save-dev msw @faker-js/faker
