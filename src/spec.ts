@@ -98,7 +98,7 @@ export async function looksLikeSpec(file: string): Promise<boolean> {
   try {
     const content = await fs.promises.readFile(file, "utf8");
     if (/\.json$/i.test(file)) {
-      const parsed = JSON.parse(content);
+      const parsed = JSON.parse(content.replace(/^\uFEFF/, ""));
       return Boolean(parsed && typeof parsed === "object" && (typeof parsed.openapi === "string" || typeof parsed.swagger === "string"));
     }
     return /^["']?(openapi|swagger)["']?\s*:/m.test(content);
