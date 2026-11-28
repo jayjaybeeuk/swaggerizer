@@ -55,6 +55,53 @@ describe("config loading", () => {
     assert.equal(typeof spec.handlers!.searchTransactions, "function");
   });
 
+  test("rebases runtimeImport and orval module paths onto the config file's folder", async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "swaggerizer-relpaths-"));
+    try {
+      const app = path.join(tmp, "app");
+      await fs.mkdir(path.join(app, "tools"), { recursive: true });
+      await fs.writeFile(path.join(app, "tools", "request.ts"), "export const request = () => {};\n");
+      const write = (config: unknown) => fs.writeFile(path.join(app, "swaggerizer.config.json"), JSON.stringify(config));
+      await write({
+        runtimeImport: "./rt/msw",
+        specs: {
+          api: {
+            file: "api.json",
+            orval: {
+              client: "fetch",
+              override: {
+                mutator: { path: "./http/request.ts", name: "request" },
+                paramsSerializer: { path: "tools/request.ts", name: "request" }, // bare, but a file in the config dir
+                formData: { mutator: { path: "../shared/form.ts", name: "toForm" }, arrayHandling: "explode" },
+                formUrlEncoded: false,
+                query: { queryOptions: { path: "@acme/http/query-options", name: "opts" } }, // package / alias
+                operations: { getPet: { mutator: "./http/pet.ts", transformer: "./http/transform.ts" } },
+                tags: { pets: { formUrlEncoded: { path: "./http/urlencoded.ts", name: "enc" } } }
+              }
+            }
+          }
+        }
+      });
+      const { config } = (await loadConfig("app/swaggerizer.config.json", tmp))!;
+      assert.equal(config.runtimeImport, path.join(app, "rt", "msw"));
+      const override = (config.specs.api.orval as any).override;
+      assert.deepEqual(override.mutator, { path: path.join(app, "http", "request.ts"), name: "request" });
+      assert.equal(override.paramsSerializer.path, path.join(app, "tools", "request.ts"));
+      assert.deepEqual(override.formData, { mutator: { path: path.join(tmp, "shared", "form.ts"), name: "toForm" }, arrayHandling: "explode" });
+      assert.equal(override.formUrlEncoded, false);
+      assert.equal(override.query.queryOptions.path, "@acme/http/query-options", "package specifiers and aliases are left to orval");
+      assert.equal(override.operations.getPet.mutator, path.join(app, "http", "pet.ts"));
+      assert.equal(override.operations.getPet.transformer, path.join(app, "http", "transform.ts"));
+      assert.equal(override.tags.pets.formUrlEncoded.path, path.join(app, "http", "urlencoded.ts"));
+      assert.equal((config.specs.api.orval as any).client, "fetch");
+
+      await write({ runtimeImport: "swaggerizer/msw", specs: { api: { file: "api.json" } } });
+      assert.equal((await loadConfig("app/swaggerizer.config.json", tmp))!.config.runtimeImport, "swaggerizer/msw", "package specifiers pass through");
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
   test("finds swaggerizer.config.* in the working directory and reports a missing file", async () => {
     assert.equal(await loadConfig(undefined, os.tmpdir()), undefined);
     await assert.rejects(loadConfig("nope.config.ts", os.tmpdir()), /Config file not found/);
@@ -206,6 +253,35 @@ describe("generate with a config", () => {
     assert.ok(!existsSync(path.join(out, "index.ts")), "no aggregate index for custom layouts");
     await fs.rm(out, { recursive: true, force: true });
   });
+
+  test("resolves a config's relative runtimeImport and mutator from the config file, not the cwd", async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "swaggerizer-relgen-"));
+    try {
+      const app = path.join(tmp, "app");
+      await fs.mkdir(path.join(app, "http"), { recursive: true });
+      await fs.copyFile(path.join(fixtureDir, "example-bff.json"), path.join(app, "api.json"));
+      await fs.writeFile(
+        path.join(app, "http", "request.ts"),
+        "export const request = async <T>(url: string, init?: RequestInit): Promise<T> => (await fetch(url, init)).json();\n"
+      );
+      await fs.writeFile(
+        path.join(app, "swaggerizer.config.json"),
+        JSON.stringify({
+          runtimeImport: "./rt/msw",
+          specs: { api: { file: "api.json", output: "gen", orval: { override: { mutator: { path: "./http/request.ts", name: "request" } } } } }
+        })
+      );
+      assert.notEqual(process.cwd(), app);
+      const { config } = (await loadConfig("app/swaggerizer.config.json", tmp))!;
+      const result = await generate({ config, silent: true, yes: true });
+      assert.deepEqual(result.generated, ["api"]);
+      const wrapper = await fs.readFile(path.join(app, "gen", "swaggerizer.ts"), "utf8");
+      assert.match(wrapper, /from "\.\.\/rt\/msw";/);
+      assert.match(await fs.readFile(path.join(app, "gen", "api.ts"), "utf8"), /from ['"]\.\.\/http\/request['"]/);
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("pull", () => {
@@ -234,6 +310,19 @@ describe("pull", () => {
       assert.equal(broken.failed.length, 1);
       assert.doesNotMatch(await fs.readFile(file, "utf8"), /not json/);
       assert.deepEqual((await fs.readdir(path.dirname(file))).sort(), ["bff.json"], "no temp files left behind");
+
+      // #16: pulling a spec with no `file` saves next to the config, and loadConfig finds it.
+      served = JSON.stringify({ openapi: "3.0.0", info: { title: "Remote", version: "1" }, paths: {} });
+      const dir16 = await fs.mkdtemp(path.join(os.tmpdir(), "swaggerizer-pull-nofile-"));
+      const sub16 = path.join(dir16, "sub");
+      await fs.mkdir(sub16);
+      const cfgPath = path.join(dir16, "swaggerizer.config.json");
+      await fs.writeFile(cfgPath, JSON.stringify({ specs: { remote: { source: `http://127.0.0.1:${(server.address() as any).port}/spec` } } }));
+      const loaded16 = await loadConfig(cfgPath);
+      const pulled16 = await pull({ config: loaded16!.config, configDir: path.dirname(loaded16!.file), silent: true });
+      assert.equal(pulled16.pulled[0].file, path.join(dir16, "specs", "remote.json"));
+      const reloaded16 = await loadConfig(cfgPath);
+      assert.equal(reloaded16!.config.specs.remote.file, path.join(dir16, "specs", "remote.json"));
     } finally {
       server.close();
     }

@@ -7,17 +7,28 @@ import { diffContracts, type Contract } from "./contract";
 import {
   applySelection,
   buildOperationStates,
+  compileRoute,
   encodeBody,
   candidatePaths,
-  matchOperation,
   operationKey,
   relativeToBase,
+  routeSpecificity,
   parseScenarioHeader,
   resolveResponse,
   SCENARIO_HEADER
 } from "./scenario";
 import { analyseSpecFile, listSpecFiles, specIdFor, type AnalysedSpec } from "./spec";
+import {
+  createValidator,
+  hasRequestSchema,
+  matchesIgnore,
+  parseValidationMode,
+  unmatchedIgnore,
+  VALIDATION_HEADER,
+  type Validator
+} from "./validate";
 import { CONTRACT_FILE, isUrl, outputDirs } from "./paths";
+import { specRequestHeaders } from "./headers";
 import {
   applyOverlays,
   createHandlerContext,
@@ -36,7 +47,10 @@ import type {
   ScenarioMap,
   ScenarioSelection,
   SpecSummary,
-  SwaggerizerState
+  SwaggerizerState,
+  ValidationInfo,
+  ValidationMode,
+  ValidationSummary
 } from "./types";
 
 const REQUEST_LOG_LIMIT = 300;
@@ -45,7 +59,7 @@ const MAX_BODY_BYTES = 5 * 1024 * 1024;
 export interface SwaggerizerOptions {
   /** Spec files, folders and/or URLs to load. */
   specs?: string | string[];
-  /** Request headers for spec URLs (a spec config's own `headers` win). */
+  /** Request headers for spec URLs, e.g. from `-H`. They win over the config's top-level and per-spec `headers`. */
   headers?: Record<string, string>;
   /** Path of the admin API and page (default `swaggerizer`, served at `/swaggerizer`). */
   endpoint?: string;
@@ -67,6 +81,10 @@ export interface SwaggerizerOptions {
   delay?: number;
   /** Requests that match no operation are proxied here (e.g. a legacy mock server during migration). */
   fallback?: string;
+  /** Validate matched requests against the spec: "off" (default), "warn" or "enforce". */
+  validate?: ValidationMode;
+  /** Per-spec validation modes, keyed by spec id. */
+  specValidation?: Record<string, ValidationMode>;
   silent?: boolean;
 }
 
@@ -92,6 +110,8 @@ export interface Swaggerizer {
   getRequestLog: (sinceId?: number) => RequestLogEntry[];
   recordRequest: (entry: Omit<RequestLogEntry, "id" | "time">) => RequestLogEntry;
   getSpecDocument: (id: string) => any;
+  /** Active validation mode and which operations declare something to check. */
+  getValidationInfo: () => ValidationInfo;
   listen: (port?: number, host?: string) => Promise<http.Server>;
   close: () => Promise<void>;
   readonly endpoint: string;
@@ -190,6 +210,42 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
   const ordered = () => [...specs.values()];
   const states = () => buildOperationStates(ordered(), scenarios, { defaultDelay: options.delay });
 
+  /* ------------------------------------------------------------------ request validation */
+
+  const validators = new Map<string, Validator>();
+
+  function validatorFor(spec: SpecRecord): Validator {
+    let validator = validators.get(spec.id);
+    if (!validator) {
+      validator = createValidator(spec.doc, spec.id, spec.specVersion);
+      validators.set(spec.id, validator);
+    }
+    return validator;
+  }
+
+  /** Header override, then `validateIgnore`, then the spec's mode, then the server's. */
+  function validationModeFor(op: OperationState, header: string | string[] | undefined): ValidationMode {
+    const fromHeader = parseValidationMode(Array.isArray(header) ? header[0] : header);
+    if (fromHeader) return fromHeader;
+    const cfg = configFor(op.specId);
+    if (matchesIgnore(cfg.validateIgnore, op)) return "off";
+    return cfg.validate ?? options.specValidation?.[op.specId] ?? options.validate ?? "off";
+  }
+
+  function validationInfo(operations: OperationState[] = states()): ValidationInfo {
+    const perSpec: Record<string, ValidationMode> = { ...(options.specValidation || {}) };
+    for (const [id, cfg] of Object.entries(specConfigs)) if (cfg.validate) perSpec[id] = cfg.validate;
+    return {
+      mode: options.validate ?? "off",
+      perSpec,
+      operations: operations.map(op => {
+        const spec = specs.get(op.specId);
+        // Read straight from the document: reporting this must not build an Ajv instance while validation is off.
+        return { specId: op.specId, key: op.key, hasRequestSchema: spec ? hasRequestSchema(spec.doc, op) : false };
+      })
+    };
+  }
+
   function summarise(spec: SpecRecord): SpecSummary {
     return {
       id: spec.id,
@@ -215,14 +271,16 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
       ...snapshotReports,
       ...[...previousReports.values()].filter(r => r.changes.length > 0)
     ];
+    const operations = states();
     return {
       endpoint,
       ...(options.delay ? { defaultDelay: options.delay } : {}),
       ...(options.fallback ? { fallback: options.fallback } : {}),
       specs: ordered().map(summarise),
-      operations: states(),
+      operations,
       lastReload,
-      changes
+      changes,
+      validation: validationInfo(operations)
     };
   }
 
@@ -342,7 +400,7 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
       for (let n = 2; usedIds.has(id); n++) id = `${specIdFor(file)}-${n}`;
       usedIds.add(id);
       try {
-        const analysed = await analyseSpecFile(file, id, { headers: { ...configHeaders, ...(options.headers || {}), ...(configFor(id).headers || {}) } });
+        const analysed = await analyseSpecFile(file, id, { headers: specRequestHeaders(configHeaders, configFor(id).headers, options.headers) });
         const cfg = configFor(id);
         analysed.operations = applyOverlays(analysed.operations, cfg.scenarios);
         for (const key of unmatchedKeys(cfg.scenarios, analysed.operations)) {
@@ -350,6 +408,9 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
         }
         for (const key of unmatchedKeys(cfg.handlers, analysed.operations)) {
           analysed.warnings.push(`Custom handler '${key}' matches no operation`);
+        }
+        for (const key of unmatchedIgnore(cfg.validateIgnore, analysed.operations)) {
+          analysed.warnings.push(`validateIgnore entry '${key}' matches no operation`);
         }
         const enabled = before ? before.enabled : !disabled.has(id);
         next.set(id, { ...analysed, enabled, loadedAt: new Date().toISOString() });
@@ -382,6 +443,8 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
     }
 
     specs.clear();
+    // Compiled validators hold the old documents; rebuild them lazily against the new ones.
+    validators.clear();
     for (const [id, spec] of next) specs.set(id, spec);
     for (const id of previousReports.keys()) if (!specs.has(id)) previousReports.delete(id);
     refreshSnapshotReports();
@@ -458,58 +521,162 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
     res: http.ServerResponse,
     target: string,
     relativePath: string,
-    search: string
+    search: string,
+    bufferedBody?: Buffer
   ): Promise<number> {
     const upstream = target.replace(/\/+$/, "") + relativePath + search;
+    const connectionTokens = new Set(
+      String(req.headers["connection"] || "")
+        .split(",")
+        .map(s => s.trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const skipHeaders = new Set([
+      "host",
+      "connection",
+      "keep-alive",
+      "proxy-connection",
+      "transfer-encoding",
+      "te",
+      "trailer",
+      "upgrade",
+      "expect",
+      "content-length",
+      "accept-encoding",
+      SCENARIO_HEADER,
+      VALIDATION_HEADER,
+      ...connectionTokens
+    ]);
     const headers: Record<string, string> = {};
     for (const [name, value] of Object.entries(req.headers)) {
       if (value === undefined) continue;
-      if (["host", "connection", "content-length", "accept-encoding", SCENARIO_HEADER].includes(name)) continue;
+      if (skipHeaders.has(name.toLowerCase())) continue;
       headers[name] = Array.isArray(value) ? value.join(", ") : value;
     }
     const method = (req.method || "GET").toUpperCase();
-    const body = method === "GET" || method === "HEAD" ? undefined : await readBody(req);
+    const body = method === "GET" || method === "HEAD" ? undefined : bufferedBody ?? (await readBody(req));
     const response = await fetch(upstream, { method, headers, body: body && body.length ? new Uint8Array(body) : undefined, redirect: "manual" });
     const out = Buffer.from(await response.arrayBuffer());
     res.statusCode = response.status;
+    const responseConnectionTokens = new Set(
+      (response.headers.get("connection") || "").split(",").map(s => s.trim().toLowerCase()).filter(Boolean)
+    );
     response.headers.forEach((value, name) => {
-      if (["content-encoding", "content-length", "transfer-encoding", "connection"].includes(name)) return;
+      if (["content-encoding", "content-length", "transfer-encoding", "connection", "keep-alive", "proxy-authenticate", "proxy-connection", "te", "trailer", "upgrade", "set-cookie"].includes(name)) return;
+      if (responseConnectionTokens.has(name)) return;
       if (name.startsWith("access-control-")) return;
       res.setHeader(name, value);
     });
+    const setCookies = response.headers.getSetCookie?.() ?? [];
+    if (setCookies.length > 0) res.setHeader("set-cookie", setCookies);
     res.setHeader("X-Swaggerizer-Proxied", upstream);
     res.end(out);
     return response.status;
   }
 
+  function encodeHeaderValue(value: string): string {
+    // The `u` flag matches whole code points; a lone surrogate cannot be encoded, so it becomes U+FFFD.
+    return value.replace(/[^\t \x21-\x7e]/gu, ch => {
+      try {
+        return encodeURIComponent(ch);
+      } catch {
+        return "%EF%BF%BD";
+      }
+    });
+  }
+
   async function serveMock(req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<boolean> {
     const started = Date.now();
     const method = (req.method || "GET").toLowerCase();
-    const enabledSpecs = ordered().filter(s => s.enabled && !s.error);
-    const allBasePaths = [...new Set(enabledSpecs.flatMap(s => s.basePaths))];
-    const allAliases = Object.assign({}, ...enabledSpecs.map(s => configFor(s.id).aliases || {}));
-    const op = matchOperation(states(), method, url.pathname, allBasePaths, allAliases);
+    const allOps = states().filter(op => op.active && op.method === method).sort(routeSpecificity);
+    const op = allOps.find(candidate => {
+      const s = specs.get(candidate.specId);
+      if (!s || !s.enabled || s.error) return false;
+      const aliases = configFor(s.id).aliases || {};
+      const regex = compileRoute(candidate.route).regex;
+      return candidatePaths(url.pathname, s.basePaths, aliases).some(p => regex.test(p));
+    });
     if (!op) return false;
 
     const spec = specs.get(op.specId)!;
     const cfg = configFor(op.specId);
     const override = parseScenarioHeader(req.headers[SCENARIO_HEADER] as string | undefined);
-    const entry = { method: method.toUpperCase(), path: url.pathname + url.search, route: op.route, specId: op.specId, source: "server" as const };
-
+    const mode = validationModeFor(op, req.headers[VALIDATION_HEADER]);
+    const resolved = resolveResponse(op, override);
     const custom = lookupByOperation(cfg.handlers, op);
-    if (custom && !override && !op.modified) {
-      const raw = method === "get" || method === "head" ? undefined : (await readBody(req)).toString("utf8");
-      let body: unknown = raw;
-      if (raw !== undefined) {
-        try {
-          body = raw.trim() ? JSON.parse(raw) : undefined;
-        } catch {
-          body = raw;
-        }
+    const wantsHandler = Boolean(custom) && !override && !op.modified;
+    const sendsBody = method !== "get" && method !== "head";
+    // The request stream can only be read once: buffer it when validation, a custom handler or the
+    // proxy needs it, then hand the same buffer to each of them.
+    const buffered = sendsBody && (mode !== "off" || wantsHandler || resolved.kind === "proxy")
+      ? await readBody(req)
+      : undefined;
+    const contentType = req.headers["content-type"] as string | undefined;
+
+    // What a custom handler has always received: parsed JSON, or the raw text when it is not JSON.
+    let handlerBody: unknown;
+    if (buffered && buffered.length > 0) {
+      const text = buffered.toString("utf8");
+      try {
+        handlerBody = text.trim() ? JSON.parse(text) : undefined;
+      } catch {
+        handlerBody = text;
       }
-      const params = candidatePaths(url.pathname, spec.basePaths, cfg.aliases || {})
-        .map(p => extractParams(op.route, p))
-        .find(p => Object.keys(p).length > 0) ?? {};
+    }
+
+    let validationBody: unknown;
+    let bodyError: string | undefined;
+    // A whitespace-only body is no body, for validation as for the handler.
+    if (mode !== "off" && buffered && buffered.toString("utf8").trim() !== "") {
+      try {
+        validationBody = parseRequestBody(buffered, contentType);
+      } catch (err: any) {
+        bodyError = err?.message ? String(err.message) : String(err);
+      }
+    }
+
+    const pathParams = candidatePaths(url.pathname, spec.basePaths, cfg.aliases || {})
+      .map(p => extractParams(op.route, p))
+      .find(p => Object.keys(p).length > 0) ?? {};
+
+    let summary: ValidationSummary | undefined;
+    if (mode !== "off") {
+      summary = validatorFor(spec).validateRequest(op, {
+        params: pathParams,
+        query: url.searchParams,
+        headers: req.headers,
+        ...(validationBody !== undefined ? { body: validationBody } : {}),
+        ...(bodyError ? { bodyError } : {}),
+        ...(contentType ? { contentType } : {})
+      });
+      if (summary.request.length === 0 && !summary.skipped) summary = undefined;
+    }
+
+    const entry = {
+      method: method.toUpperCase(),
+      path: url.pathname + url.search,
+      route: op.route,
+      specId: op.specId,
+      source: "server" as const,
+      ...(summary ? { validation: summary } : {})
+    };
+
+    if (summary && mode === "enforce" && summary.request.length > 0) {
+      res.setHeader("X-Swaggerizer-Validation", "failed");
+      sendJson(res, 400, {
+        error: "Request validation failed",
+        operation: `${op.method.toUpperCase()} ${op.route}`,
+        specId: op.specId,
+        issues: summary.request
+      });
+      recordRequest({ ...entry, status: 400, example: "validation", ms: Date.now() - started });
+      return true;
+    }
+    if (summary) res.setHeader("X-Swaggerizer-Validation", "warning");
+
+    if (custom && wantsHandler) {
+      const body = handlerBody;
+      const params = pathParams;
       const headers = Object.fromEntries(
         Object.entries(req.headers).map(([k, v]) => [k, Array.isArray(v) ? v.join(", ") : String(v ?? "")])
       );
@@ -526,7 +693,7 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
         const contentType = outcome.contentType ?? (outcome.body !== undefined ? (typeof outcome.body === "string" ? "text/plain" : "application/json") : undefined);
         res.statusCode = outcome.status;
         for (const [name, value] of Object.entries(outcome.headers || {})) res.setHeader(name, value);
-        res.setHeader("X-Swaggerizer-Scenario", `${outcome.status}:handler`);
+        res.setHeader("X-Swaggerizer-Scenario", encodeHeaderValue(`${outcome.status}:handler`));
         const payload = outcome.status === 204 || outcome.status === 304 ? undefined : encodeBody(outcome.body, contentType);
         if (payload !== undefined && contentType) res.setHeader("Content-Type", contentType);
         res.end(payload);
@@ -535,7 +702,6 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
       }
     }
 
-    const resolved = resolveResponse(op, override);
     if (resolved.delay > 0) await sleep(resolved.delay);
 
     if (resolved.kind === "proxy") {
@@ -547,7 +713,7 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
       }
       const relative = relativeToBase(url.pathname, spec.basePaths, cfg.aliases || {});
       try {
-        const status = await proxy(req, res, target, relative, url.search);
+        const status = await proxy(req, res, target, relative, url.search, buffered);
         recordRequest({ ...entry, status, example: "proxy", ms: Date.now() - started });
       } catch (err: any) {
         sendJson(res, 502, { error: `Proxy to ${target} failed: ${err?.message ?? err}` });
@@ -558,7 +724,7 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
 
     res.statusCode = resolved.status;
     for (const [name, value] of Object.entries(resolved.headers || {})) res.setHeader(name, value);
-    res.setHeader("X-Swaggerizer-Scenario", `${resolved.code}:${resolved.variant}`);
+    res.setHeader("X-Swaggerizer-Scenario", encodeHeaderValue(`${resolved.code}:${resolved.variant}`));
     const payload = resolved.status === 204 || resolved.status === 304 || method === "head"
       ? undefined
       : encodeBody(resolved.body, resolved.contentType);
@@ -585,7 +751,8 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
     reload,
     getRequestLog,
     recordRequest,
-    getSpecDocument: id => specs.get(id)?.doc
+    getSpecDocument: id => specs.get(id)?.doc,
+    getValidation: validationInfo
   });
 
   function handler(req: http.IncomingMessage, res: http.ServerResponse, next?: () => void) {
@@ -593,7 +760,7 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
       res.setHeader("Access-Control-Allow-Origin", (req.headers.origin as string) || "*");
       res.setHeader("Vary", "Origin");
       res.setHeader("Access-Control-Allow-Credentials", "true");
-      res.setHeader("Access-Control-Expose-Headers", "X-Swaggerizer-Scenario, X-Swaggerizer-Proxied");
+      res.setHeader("Access-Control-Expose-Headers", "X-Swaggerizer-Scenario, X-Swaggerizer-Proxied, X-Swaggerizer-Validation");
       if (req.method === "OPTIONS" && req.headers["access-control-request-method"]) {
         res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS");
         res.setHeader("Access-Control-Allow-Headers", (req.headers["access-control-request-headers"] as string) || "*");
@@ -686,6 +853,7 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
     getRequestLog,
     recordRequest,
     getSpecDocument: id => specs.get(id)?.doc,
+    getValidationInfo: validationInfo,
     listen,
     close,
     endpoint,

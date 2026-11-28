@@ -15,6 +15,7 @@
           "application/json"
         ],
         "schema": {
+          "ref": "Credentials",
           "type": "object",
           "properties": {
             "username": {
@@ -37,6 +38,7 @@
             "application/json"
           ],
           "schema": {
+            "ref": "Session",
             "type": "object",
             "properties": {
               "token": {
@@ -56,6 +58,7 @@
             "application/json"
           ],
           "schema": {
+            "ref": "Error",
             "type": "object",
             "properties": {
               "code": {
@@ -76,6 +79,7 @@
             "application/json"
           ],
           "schema": {
+            "ref": "Error",
             "type": "object",
             "properties": {
               "code": {
@@ -125,6 +129,7 @@
             "application/json"
           ],
           "schema": {
+            "ref": "User",
             "type": "object",
             "properties": {
               "id": {
@@ -165,6 +170,7 @@
             "application/json"
           ],
           "schema": {
+            "ref": "Error",
             "type": "object",
             "properties": {
               "code": {
@@ -193,6 +199,7 @@
             "application/json"
           ],
           "schema": {
+            "ref": "User",
             "type": "object",
             "properties": {
               "id": {
@@ -231,5 +238,5 @@
       }
     }
   },
-  "generatedAt": "2026-11-14T17:20:07.996Z"
+  "generatedAt": "2026-11-28T08:35:25.196Z"
 }

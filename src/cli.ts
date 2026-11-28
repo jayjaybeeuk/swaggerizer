@@ -9,8 +9,10 @@ import type { ChangeReport } from "./types";
 import type { SwaggerizerConfig } from "./config";
 import { loadConfig } from "./load-config";
 import { pull } from "./pull";
+import { mergeHeaders } from "./headers";
 
 const FAIL_ON = ["breaking", "warning", "any", "none"] as const;
+const VALIDATE_MODES = ["off", "warn", "enforce"] as const;
 const useColor = Boolean(process.stdout.isTTY) && !process.env.NO_COLOR;
 
 async function confirm(reports: ChangeReport[]): Promise<boolean> {
@@ -29,10 +31,14 @@ async function confirm(reports: ChangeReport[]): Promise<boolean> {
   }
 }
 
-async function configFrom(file: string | undefined) {
+async function configLoaded(file: string | undefined) {
   const loaded = await loadConfig(file);
   if (loaded && !process.env.SWAGGERIZER_QUIET) console.log(`Using ${path.relative(process.cwd(), loaded.file) || loaded.file}`);
-  return loaded?.config;
+  return loaded;
+}
+
+async function configFrom(file: string | undefined) {
+  return (await configLoaded(file))?.config;
 }
 
 function needSpecs(folder: unknown, config: SwaggerizerConfig | undefined) {
@@ -45,12 +51,15 @@ const configOption = { type: "string", describe: "config file (default: ./swagge
 const folderOption = { alias: ["f", "specs"], type: "string", array: true, describe: "spec files, folders or URLs" } as const;
 const headerOption = { alias: "H", type: "string", array: true, describe: "request header for spec URLs, e.g. -H 'Authorization: Bearer …'" } as const;
 
-/** `-H 'Name: value'` flags merged over the config's `headers`; undefined when there are none. */
-function headersFrom(flags: unknown, config?: SwaggerizerConfig): Record<string, string> | undefined {
-  const headers: Record<string, string> = { ...(config?.headers || {}) };
+/**
+ * `-H 'Name: value'` flags; undefined when there are none. The config's `headers` are merged
+ * underneath by each command (see `specRequestHeaders`), so these always win.
+ */
+function headersFrom(flags: unknown): Record<string, string> | undefined {
+  let headers: Record<string, string> = {};
   for (const h of (flags as string[] | undefined) ?? []) {
     const i = h.indexOf(":");
-    if (i > 0) headers[h.slice(0, i).trim()] = h.slice(i + 1).trim();
+    if (i > 0) headers = mergeHeaders(headers, { [h.slice(0, i).trim()]: h.slice(i + 1).trim() });
   }
   return Object.keys(headers).length ? headers : undefined;
 }
@@ -73,6 +82,10 @@ export async function run(argv = process.argv): Promise<void> {
           .option("proxy", { type: "string", describe: "upstream base URL for 'Real API' mode (default: each spec's servers URL)" })
           .option("delay", { type: "number", describe: "default latency for every operation, in ms" })
           .option("fallback", { type: "string", describe: "proxy requests that match no operation to this URL" })
+          .option("validate", {
+            choices: VALIDATE_MODES,
+            describe: "check requests against the spec: off (default), warn or enforce"
+          })
           .option("state-file", { type: "string", describe: "persist scenario choices to this JSON file" })
           .option("generated", { alias: "output", type: "string", describe: "generated code folder: warn when the specs drift from it" })
           .option("watch", { alias: "w", type: "boolean", default: false, describe: "reload specs when files change" })
@@ -83,7 +96,7 @@ export async function run(argv = process.argv): Promise<void> {
         await startSwaggerizer({
           config,
           specs: args.folder as string[] | undefined,
-          headers: headersFrom(args.header, config),
+          headers: headersFrom(args.header),
           port: args.port ?? config?.port ?? 8080,
           host: args.host ?? config?.host,
           endpoint: args.endpoint ?? config?.endpoint,
@@ -91,6 +104,7 @@ export async function run(argv = process.argv): Promise<void> {
           proxy: args.proxy,
           delay: args.delay ?? config?.delay,
           fallback: args.fallback ?? config?.fallback,
+          validate: (args.validate as (typeof VALIDATE_MODES)[number] | undefined) ?? config?.validate,
           stateFile: args["state-file"] ?? config?.stateFile,
           generated: args.generated ?? config?.output,
           watch: args.watch,
@@ -129,12 +143,12 @@ export async function run(argv = process.argv): Promise<void> {
           failOn: args["fail-on"] as FailOn,
           yes: args.yes,
           runtimeImport: args["runtime-import"],
-          headers: headersFrom(args.header, config),
+          headers: headersFrom(args.header),
           verbose: args.verbose,
           color: useColor,
           confirm
         });
-        if (result.skipped) process.exitCode = 1;
+        if (result.skipped || result.failed.length) process.exitCode = 1;
       }
     )
     .command(
@@ -153,7 +167,7 @@ export async function run(argv = process.argv): Promise<void> {
         if (args.json) process.env.SWAGGERIZER_QUIET = "1";
         const config = await configFrom(args.config);
         needSpecs(args.folder, config);
-        const { reports } = await checkChanges(args.folder as string[] | undefined, args.output, config, headersFrom(args.header, config));
+        const { reports } = await checkChanges(args.folder as string[] | undefined, args.output, config, headersFrom(args.header));
         if (args.json) console.log(JSON.stringify(reports, null, 2));
         else for (const r of reports) console.log(formatReport(r, { color: useColor, verbose: args.verbose }) + "\n");
         if (reports.some(r => exceedsThreshold(r, args["fail-on"] as FailOn))) process.exitCode = 1;
@@ -169,9 +183,16 @@ export async function run(argv = process.argv): Promise<void> {
           .option("header", headerOption)
           .option("verbose", { type: "boolean", default: false }),
       async args => {
-        const config = await configFrom(args.config);
-        if (!config) throw new Error("`pull` needs a swaggerizer.config.ts with `source` URLs.");
-        const result = await pull({ config, only: args.ids as string[] | undefined, headers: headersFrom(args.header), color: useColor, verbose: args.verbose });
+        const loaded = await configLoaded(args.config);
+        if (!loaded) throw new Error("`pull` needs a swaggerizer.config.ts with `source` URLs.");
+        const result = await pull({
+          config: loaded.config,
+          configDir: path.dirname(loaded.file),
+          only: args.ids as string[] | undefined,
+          headers: headersFrom(args.header),
+          color: useColor,
+          verbose: args.verbose
+        });
         if (result.failed.length) process.exitCode = 1;
       }
     )
