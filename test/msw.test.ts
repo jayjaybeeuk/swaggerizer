@@ -156,6 +156,130 @@ describe("MSW runtime synced with a Swaggerizer server", () => {
     assert.ok(log.length >= 2, "MSW requests appear in the server's live log");
     assert.equal(log[log.length - 1].example, "emptyList");
   });
+
+  test("reset() clears the custom-handler store in server mode too (#32)", async () => {
+    const local = setupServer();
+    const mocks = createSwaggerizerMocks({
+      manifests: [await manifestFor("petstore.yaml")],
+      server: admin,
+      storageKey: false,
+      handlers: {
+        "POST /pets": ({ body, store, json }) => {
+          const items = (store.get("pets") as unknown[]) ?? [];
+          store.set("pets", [...items, body]);
+          return json({ count: (store.get("pets") as unknown[]).length }, 201);
+        }
+      }
+    });
+    local.use(...mocks.handlers);
+    local.listen({ onUnhandledRequest: "bypass" });
+    try {
+      const create = () =>
+        call("https://petstore.example.com/v1/pets", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: "Rex" })
+        });
+      assert.deepEqual((await create()).json, { count: 1 });
+      await mocks.reset();
+      assert.deepEqual((await create()).json, { count: 1 }, "the store was cleared by reset()");
+    } finally {
+      local.close();
+    }
+  });
+});
+
+describe("MSW honours the spec's base paths when baseUrl is set (#31)", () => {
+  const msw = setupServer();
+  after(() => msw.close());
+
+  test("with and without the servers path", async () => {
+    const mocks = createSwaggerizerMocks({
+      manifests: [await manifestFor("petstore.yaml")],
+      baseUrl: "https://petstore.example.com",
+      storageKey: false
+    });
+    msw.use(...mocks.handlers);
+    msw.listen({ onUnhandledRequest: "bypass" });
+    for (const route of ["/pets", "/v1/pets"]) {
+      const res = await call(`https://petstore.example.com${route}`);
+      assert.equal(res.status, 200, route);
+      assert.equal(res.headers.get("x-swaggerizer-scenario"), "200:threePets", route);
+    }
+  });
+});
+
+describe("MSW and methods msw cannot register (#34)", () => {
+  const msw = setupServer();
+  after(() => msw.close());
+
+  test("an operation with method trace does not take the other handlers down", async () => {
+    const operation = (method: "trace" | "get", value: unknown) => ({
+      key: `${method}:/things`,
+      method,
+      route: "/things",
+      specId: "traced",
+      tags: [],
+      responses: [
+        { code: "200", status: 200, contentTypes: ["application/json"], hasBody: true, examples: [{ name: "example", value }] }
+      ],
+      defaultCode: "200",
+      defaultExample: "example"
+    });
+    const manifest: SwaggerizerManifest = {
+      specId: "traced",
+      basePaths: [],
+      operations: [operation("trace", { traced: true }), operation("get", { listed: true })]
+    };
+    const mocks = createSwaggerizerMocks({ manifests: [manifest], storageKey: false });
+    assert.equal(mocks.handlers.length, 1, "only the GET handler is registered");
+    msw.use(...mocks.handlers);
+    msw.listen({ onUnhandledRequest: "bypass" });
+    assert.deepEqual((await call("https://traced.test/things")).json, { listed: true });
+  });
+});
+
+describe("MSW localStorage holds choices, not defaults (#33)", () => {
+  function memoryStorage() {
+    const data = new Map<string, string>();
+    return {
+      getItem: (key: string) => data.get(key) ?? null,
+      setItem: (key: string, value: string) => void data.set(key, value),
+      removeItem: (key: string) => void data.delete(key)
+    };
+  }
+
+  test("a baked-in default is not saved as if the user chose it", async () => {
+    const storage = memoryStorage();
+    const previous = (globalThis as any).localStorage;
+    (globalThis as any).localStorage = storage;
+    const key = "swaggerizer:test";
+    try {
+      const manifest = await manifestFor("petstore.yaml");
+      manifest.scenarios = { "get:/pets": { code: "200", example: "emptyList" } };
+      const mocks = createSwaggerizerMocks({ manifests: [manifest], storageKey: key });
+
+      // Picking the default again is not a choice.
+      await mocks.select({ method: "get", route: "/pets", code: "200", example: "emptyList" });
+      assert.equal(storage.getItem(key), "{}");
+
+      // A real choice is saved …
+      await mocks.select({ method: "get", route: "/pets", code: "500" });
+      assert.equal(JSON.parse(storage.getItem(key)!)["get:/pets"].code, "500");
+
+      // … and reset() drops it here and in storage, so the spec default comes back.
+      await mocks.reset();
+      assert.equal(storage.getItem(key), null);
+
+      // A regenerated default is not overridden by a choice nobody made.
+      const regenerated = await manifestFor("petstore.yaml");
+      regenerated.scenarios = { "get:/pets": { code: "200", example: "threePets" } };
+      const after = createSwaggerizerMocks({ manifests: [regenerated], storageKey: key });
+      assert.equal(after.operations().find(op => op.key === "get:/pets")!.selectedExample, "threePets");
+    } finally {
+      (globalThis as any).localStorage = previous;
+    }
+  });
 });
 
 describe("MSW runtime with config features", () => {

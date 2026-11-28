@@ -753,6 +753,12 @@
     return api("/api/log?since=" + ui.logSince).then(function (res) {
       var entries = res.entries || [];
       if (!entries.length) return;
+      // Request ids restart at 1 when the server does: start the log over rather than dropping them.
+      if (entries.some(function (e) { return e.id <= ui.logSince; })) {
+        ui.logSince = 0;
+        ui.logClearedAt = 0;
+        ui.logEntries = [];
+      }
       entries.forEach(function (e) {
         ui.logSince = Math.max(ui.logSince, e.id);
         if (e.id > ui.logClearedAt) {

@@ -611,3 +611,179 @@ describe("proxy, header encoding, and per-spec routing (#22-#25)", () => {
     }
   });
 });
+
+describe("watching, odd request paths and restarts (#26-#30)", () => {
+  const portOf = (server: http.Server) => (server.address() as { port: number }).port;
+
+  /** Raw `http` request, so a path such as `//pets/5` or `/pets/100%` reaches the server untouched. */
+  function rawRequest(
+    port: number,
+    rawPath: string,
+    init: { method?: string; body?: string; headers?: Record<string, string> } = {}
+  ): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }> {
+    return new Promise((resolve, reject) => {
+      const req = http.request(
+        { host: "127.0.0.1", port, path: rawPath, method: init.method || "GET", headers: init.headers },
+        res => {
+          const chunks: Buffer[] = [];
+          res.on("data", chunk => chunks.push(chunk));
+          res.on("end", () =>
+            resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString("utf8") })
+          );
+        }
+      );
+      req.on("error", reject);
+      req.end(init.body);
+    });
+  }
+
+  test("a single spec file saved by renaming over it reloads every time (#26)", async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "swaggerizer-single-"));
+    const specFile = path.join(tmp, "b.yaml");
+    const saveAtomically = async (route: string) => {
+      const temp = path.join(tmp, `.${route}.tmp`);
+      await fs.writeFile(
+        temp,
+        `openapi: 3.0.3\ninfo: { title: B, version: 1.0.0 }\npaths:\n  /${route}:\n    get:\n      operationId: ${route}\n      responses: { "200": { description: ok } }\n`
+      );
+      await fs.rename(temp, specFile);
+    };
+    await saveAtomically("one");
+    const sw = createSwaggerizer({ silent: true, watch: true });
+    await sw.load([specFile]);
+    const routes = () => sw.getState().operations.map(op => op.route);
+    const waitFor = async (route: string) => {
+      for (let i = 0; i < 60 && !routes().includes(route); i++) await new Promise(resolve => setTimeout(resolve, 50));
+      return routes();
+    };
+    try {
+      assert.deepEqual(routes(), ["/one"]);
+      await saveAtomically("two");
+      assert.deepEqual(await waitFor("/two"), ["/two"]);
+      await saveAtomically("three");
+      assert.deepEqual(await waitFor("/three"), ["/three"], "a second atomic save reloads too");
+    } finally {
+      await sw.close();
+    }
+  });
+
+  test("a path that starts with a double slash still matches its route (#27)", async () => {
+    const sw = createSwaggerizer({ silent: true, ui: false });
+    await sw.load(path.join(specs, "petstore.yaml"));
+    const server = await sw.listen(0, "127.0.0.1");
+    try {
+      const doubled = await rawRequest(portOf(server), "//pets/5");
+      assert.equal(doubled.status, 200);
+      assert.match(String(doubled.headers["x-swaggerizer-scenario"]), /^200:/);
+
+      const withBase = await rawRequest(portOf(server), "//v1/pets");
+      assert.equal(withBase.status, 200);
+
+      // The matched path is the collapsed one, not a hostname.
+      const missing = await rawRequest(portOf(server), "//nothing");
+      assert.match(JSON.parse(missing.body).error, /No operation matches GET \/nothing/);
+    } finally {
+      await sw.close();
+    }
+  });
+
+  test("a disabled spec stays disabled while it cannot load (#28)", async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "swaggerizer-disabled-"));
+    const specDir = path.join(tmp, "specs");
+    const specB = path.join(specDir, "b.yaml");
+    const stateFile = path.join(tmp, "state.json");
+    await fs.mkdir(specDir);
+    await fs.writeFile(
+      path.join(specDir, "a.json"),
+      JSON.stringify({
+        openapi: "3.0.3",
+        info: { title: "A", version: "1" },
+        paths: { "/things": { get: { responses: { "200": { description: "ok" } } } } }
+      })
+    );
+    await fs.writeFile(specB, "openapi: 3.0.0\ninfo: [unclosed\n");
+    await fs.writeFile(stateFile, JSON.stringify({ scenarios: {}, disabledSpecs: ["b"] }));
+
+    const sw = createSwaggerizer({ silent: true, ui: false, stateFile });
+    await sw.load(specDir);
+    const { base } = await startOn(sw);
+    try {
+      assert.ok(sw.getState().specs.find(spec => spec.id === "b")!.error);
+      assert.equal((await call(`${base}/swaggerizer/api/select?method=get&route=/things&code=200`)).status, 200);
+      const saved = JSON.parse(await fs.readFile(stateFile, "utf8"));
+      assert.deepEqual(saved.disabledSpecs, ["b"], "the flag is not lost to a save");
+
+      await fs.writeFile(
+        specB,
+        `openapi: 3.0.3
+info: { title: B, version: 1.0.0 }
+paths:
+  /widgets/{id}:
+    get:
+      operationId: showWidget
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses: { "200": { description: ok } }
+`
+      );
+      await post(`${base}/swaggerizer/api/reload`, {});
+      assert.equal((await call(`${base}/widgets/1`)).status, 404, "still disabled once it loads");
+    } finally {
+      await sw.close();
+    }
+  });
+
+  test("malformed percent-encoding in a path parameter is served, not a 400 (#29)", async () => {
+    const sw = createSwaggerizer({ silent: true, ui: false });
+    await sw.load(path.join(specs, "petstore.yaml"));
+    const server = await sw.listen(0, "127.0.0.1");
+    try {
+      const res = await rawRequest(portOf(server), "/v1/pets/100%");
+      assert.equal(res.status, 200);
+    } finally {
+      await sw.close();
+    }
+  });
+
+  test("an oversized admin body gets a 413 instead of a reset connection (#29)", async () => {
+    const sw = createSwaggerizer({ silent: true, ui: false });
+    await sw.load(path.join(specs, "petstore.yaml"));
+    const server = await sw.listen(0, "127.0.0.1");
+    try {
+      const body = JSON.stringify({ method: "get", route: "/pets", pad: "x".repeat(6 * 1024 * 1024) });
+      const res = await rawRequest(portOf(server), "/swaggerizer/api/select", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Content-Length": String(Buffer.byteLength(body)) },
+        body
+      });
+      assert.equal(res.status, 413);
+      assert.match(JSON.parse(res.body).error, /larger than 5 MB/);
+    } finally {
+      await sw.close();
+    }
+  });
+
+  test("the live log recovers after the server restarts (#30)", async () => {
+    const first = createSwaggerizer({ silent: true, ui: false });
+    await first.load(path.join(specs, "petstore.yaml"));
+    const one = await startOn(first);
+    for (const id of [1, 2, 3]) await call(`${one.base}/pets/${id}`);
+    const entries = (await call(`${one.base}/swaggerizer/api/log`)).json.entries;
+    const highWater = entries[entries.length - 1].id;
+    assert.equal(highWater, 3);
+    await first.close();
+
+    const second = createSwaggerizer({ silent: true, ui: false });
+    await second.load(path.join(specs, "petstore.yaml"));
+    const two = await startOn(second);
+    try {
+      await call(`${two.base}/pets/1`);
+      await call(`${two.base}/pets/2`);
+      // Ids start at 1 again, so the old high-water mark is past the newest id.
+      const res = await call(`${two.base}/swaggerizer/api/log?since=${highWater}`);
+      assert.ok(res.json.entries.length >= 2, "new entries are still reported");
+    } finally {
+      await second.close();
+    }
+  });
+});

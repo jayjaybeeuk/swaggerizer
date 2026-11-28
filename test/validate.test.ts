@@ -295,3 +295,52 @@ describe("request validation", () => {
     assert.deepEqual(unmatchedIgnore(["nope"], operations), ["nope"]);
   });
 });
+
+describe("readOnly properties in request bodies (#35)", () => {
+  for (const specVersion of ["3.0.3", "3.1.0"]) {
+    test(`a required readOnly property is not required in an ${specVersion} request`, () => {
+      const doc: any = {
+        openapi: specVersion,
+        info: { title: "Pets", version: "1.0.0" },
+        paths: {
+          "/pets": {
+            post: {
+              operationId: "createPet",
+              requestBody: {
+                required: true,
+                content: { "application/json": { schema: { $ref: "#/components/schemas/Pet" } } }
+              },
+              responses: { "201": { description: "created" } }
+            }
+          }
+        },
+        components: {
+          schemas: {
+            Pet: {
+              type: "object",
+              required: ["id", "name"],
+              properties: { id: { type: "integer", readOnly: true }, name: { type: "string" } }
+            }
+          }
+        }
+      };
+      const op = buildCatalogue(doc, "pets").find(entry => entry.key === "post:/pets")!;
+      const validator = createValidator(doc, "pets", specVersion);
+      const run = (body: unknown) =>
+        validator.validateRequest(op, {
+          params: {},
+          query: new URLSearchParams(),
+          headers: {},
+          body,
+          contentType: "application/json"
+        });
+
+      // `id` is readOnly: the server assigns it, so a valid request omits it.
+      assert.deepEqual(run({ name: "Rex" }).request, []);
+      // The writeable required property is still enforced.
+      assert.deepEqual(run({ id: 1 }).request.map(issue => issue.location), ["body.name"]);
+      // A readOnly property that is sent anyway is still checked against its schema.
+      assert.equal(run({ id: "nope", name: "Rex" }).request[0].location, "body.id");
+    });
+  }
+});

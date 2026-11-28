@@ -56,6 +56,14 @@ import type {
 const REQUEST_LOG_LIMIT = 300;
 const MAX_BODY_BYTES = 5 * 1024 * 1024;
 
+/** An over-large body is answered with a 413 instead of the socket being reset. */
+class PayloadTooLargeError extends Error {
+  constructor() {
+    super(`Request body is larger than ${Math.round(MAX_BODY_BYTES / (1024 * 1024))} MB.`);
+    this.name = "PayloadTooLargeError";
+  }
+}
+
 export interface SwaggerizerOptions {
   /** Spec files, folders and/or URLs to load. */
   specs?: string | string[];
@@ -126,16 +134,19 @@ function readBody(req: http.IncomingMessage): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
+    let tooLarge = false;
     req.on("data", (chunk: Buffer) => {
+      if (tooLarge) return;
       size += chunk.length;
       if (size > MAX_BODY_BYTES) {
-        reject(new Error("Request body too large"));
-        req.destroy();
+        // Keep draining the request so the client can finish sending and read the 413.
+        tooLarge = true;
+        chunks.length = 0;
         return;
       }
       chunks.push(chunk);
     });
-    req.on("end", () => resolve(Buffer.concat(chunks)));
+    req.on("end", () => (tooLarge ? reject(new PayloadTooLargeError()) : resolve(Buffer.concat(chunks))));
     req.on("error", reject);
   });
 }
@@ -154,6 +165,26 @@ export function parseRequestBody(raw: Buffer, contentType: string | undefined): 
 }
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+/**
+ * The URL a request came in on. `new URL(req.url, "http://localhost")` reads a path that starts
+ * with `//` as a protocol-relative URL and takes its first segment as the host, so the path is
+ * always built explicitly. Repeated slashes (a base URL ending in `/` joined with a path starting
+ * with `/`) collapse, so `//pets/5` means `/pets/5`.
+ */
+function requestUrl(raw: string | undefined): URL {
+  const value = raw || "/";
+  let url: URL;
+  try {
+    url = /^[a-z][a-z0-9+.-]*:\/\//i.test(value)
+      ? new URL(value)
+      : new URL(`http://localhost${value.startsWith("/") ? "" : "/"}${value}`);
+  } catch {
+    return new URL("http://localhost/");
+  }
+  if (url.pathname.includes("//")) url.pathname = url.pathname.replace(/\/{2,}/g, "/");
+  return url;
+}
 
 export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer {
   const silent = Boolean(options.silent);
@@ -342,7 +373,10 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
   }
 
   function getRequestLog(sinceId = 0): RequestLogEntry[] {
-    if (sinceId > 0 && requestLog.length > 0 && requestLog[requestLog.length - 1].id < sinceId) return [];
+    // Ids restart at 1 with the process. A `since` past the newest id means the page outlived a
+    // restart, so answer as if it had asked from the beginning rather than never catching up.
+    const newest = requestLog.length > 0 ? requestLog[requestLog.length - 1].id : 0;
+    if (sinceId > newest) sinceId = 0;
     return requestLog.filter(e => e.id > sinceId);
   }
 
@@ -435,7 +469,8 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
               operations: [],
               contract: { swaggerizer: 1, specId: id, operations: {} },
               basePaths: [],
-              enabled: true,
+              // A spec the user turned off stays off, even while it cannot be read.
+              enabled: !disabled.has(id),
               loadedAt: new Date().toISOString(),
               error: message
             });
@@ -461,11 +496,16 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
     return run;
   }
 
-  function watch(target: string) {
+  function watch(target: string, kind: "folder" | "file") {
     if (!options.watch) return;
     let timer: NodeJS.Timeout | undefined;
+    // Watch the folder rather than a file's inode: editors that save by renaming a temp file over
+    // the spec replace the inode, and a watcher on the old one never fires again.
+    const folder = kind === "file" ? path.dirname(target) : target;
+    const name = kind === "file" ? path.basename(target) : undefined;
     try {
-      const watcher = fs.watch(target, () => {
+      const watcher = fs.watch(folder, (_event, filename) => {
+        if (name && filename && filename !== name) return;
         clearTimeout(timer);
         timer = setTimeout(() => {
           log(silent, "Spec change detected – reloading");
@@ -489,7 +529,7 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
       const kind = stat.isDirectory() ? "folder" : "file";
       if (!sources.some(s => s.path === absolute)) {
         sources.push({ kind, path: absolute });
-        watch(absolute);
+        watch(absolute, kind);
       }
     }
     return reload();
@@ -503,7 +543,7 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
       if (local && fs.existsSync(local)) {
         if (!sources.some(s => s.path === local)) {
           sources.push({ kind: "file", path: local, id });
-          watch(local);
+          watch(local, "file");
         }
       } else if (spec.source) {
         if (!sources.some(s => s.path === spec.source)) sources.push({ kind: "url", path: spec.source, id });
@@ -771,7 +811,7 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
       }
     }
 
-    const url = new URL(req.url || "/", "http://localhost");
+    const url = requestUrl(req.url);
     const isAdmin = url.pathname === basePath || url.pathname.startsWith(basePath + "/");
 
     (async () => {
@@ -808,7 +848,8 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
       sendJson(res, 404, { error: `No operation matches ${method} ${url.pathname}` });
       if (!isAdmin) recordRequest({ method, path: url.pathname + url.search, status: 404, example: "unmatched", source: "server" });
     })().catch(err => {
-      if (!res.headersSent) sendJson(res, 400, { error: err?.message ? String(err.message) : String(err) });
+      const status = err instanceof PayloadTooLargeError ? 413 : 400;
+      if (!res.headersSent) sendJson(res, status, { error: err?.message ? String(err.message) : String(err) });
       else res.end();
     });
   }

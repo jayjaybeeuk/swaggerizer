@@ -34,6 +34,7 @@ import {
 import {
   GENERATED,
   type OperationState,
+  type Scenario,
   type ScenarioMap,
   type ScenarioSelection,
   type SwaggerizerManifest,
@@ -104,6 +105,29 @@ function joinUrl(base: string, path: string): string {
   return base.replace(/\/+$/, "") + path;
 }
 
+/** JSON with object keys sorted, so two equal choices compare equal whatever their key order. */
+function stable(value: unknown): string {
+  if (value === undefined) return "undefined";
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(stable).join(",")}]`;
+  const entries = Object.keys(value as Record<string, unknown>)
+    .sort()
+    .map(key => `${JSON.stringify(key)}:${stable((value as Record<string, unknown>)[key])}`);
+  return `{${entries.join(",")}}`;
+}
+
+/** A choice without its no-op fields, so it can be compared with a default baked in by `generate`. */
+function normaliseScenario(value: Scenario | undefined): Scenario {
+  const out: Scenario = { ...(value || {}) };
+  if (out.mode === "mock") delete out.mode;
+  if (!out.delay) delete out.delay;
+  return out;
+}
+
+function sameScenario(a: Scenario | undefined, b: Scenario | undefined): boolean {
+  return stable(normaliseScenario(a)) === stable(normaliseScenario(b));
+}
+
 export function createSwaggerizerMocks(options: SwaggerizerMswOptions = {}): SwaggerizerMocks {
   const manifests = options.manifests ?? [];
   const fallbackHandlers = options.fallbackHandlers ?? [];
@@ -131,10 +155,19 @@ export function createSwaggerizerMocks(options: SwaggerizerMswOptions = {}): Swa
     }
   });
 
+  /** Only the user's own choices: a default baked in by `generate --state-file` is not a choice. */
+  function overrides(): ScenarioMap {
+    const out: ScenarioMap = {};
+    for (const [key, value] of Object.entries(scenarios)) {
+      if (!sameScenario(value, defaults[key])) out[key] = value;
+    }
+    return out;
+  }
+
   const persist = () => {
     if (server || !storageKey || !hasStorage()) return;
     try {
-      localStorage.setItem(storageKey, JSON.stringify(scenarios));
+      localStorage.setItem(storageKey, JSON.stringify(overrides()));
     } catch {
       // storage full or blocked: choices stay in memory
     }
@@ -233,6 +266,9 @@ export function createSwaggerizerMocks(options: SwaggerizerMswOptions = {}): Swa
   }
 
   async function reset(filter: { method?: string; route?: string } = {}): Promise<void> {
+    const all = !filter.method && !filter.route;
+    // "Reset all" empties the state custom handlers keep, whichever side holds the choices.
+    if (all) store.clear();
     if (server) {
       await serverFetch("/api/reset", {
         method: "POST",
@@ -253,8 +289,15 @@ export function createSwaggerizerMocks(options: SwaggerizerMswOptions = {}): Swa
     }
     // Reset means "spec default", not "generated-time default": drop manifest scenarios too.
     scenarios = next;
-    if (!filter.method && !filter.route) store.clear();
-    persist();
+    if (all && storageKey && hasStorage()) {
+      try {
+        localStorage.removeItem(storageKey);
+      } catch {
+        // storage blocked: choices stay in memory
+      }
+    } else {
+      persist();
+    }
     notify();
   }
 
@@ -278,10 +321,10 @@ export function createSwaggerizerMocks(options: SwaggerizerMswOptions = {}): Swa
 
   const store = new Map<string, unknown>();
 
-  /** Request paths an operation answers on: its route, and every alias spelling of it. */
+  /** Request paths an operation answers on: its route, every base path spelling of it, and its aliases. */
   function pathsFor(op: OperationState | (typeof unique)[number]["op"], manifest: SwaggerizerManifest): string[] {
     const canonical = [op.route, ...manifest.basePaths.map(b => b + op.route)];
-    const paths = new Set([op.route]);
+    const paths = new Set(canonical);
     for (const [from, to] of Object.entries(manifest.aliases || {})) {
       for (const p of canonical) if (to && p.startsWith(to)) paths.add(from + p.slice(to.length));
     }
@@ -296,73 +339,86 @@ export function createSwaggerizerMocks(options: SwaggerizerMswOptions = {}): Swa
     return new HttpResponse(payload ?? null, { status: result.status, headers });
   }
 
-  const ownHandlers: RequestHandler[] = unique.flatMap(({ op, manifest }) => pathsFor(op, manifest).map(route => {
-    const path = `${base}${toMswPath(route)}`;
-    const factory = (http as any)[op.method] as typeof http.get;
-    return factory(path, async ({ request, params: mswParams }) => {
-      const started = Date.now();
-      const state = (await freshOperations()).find(o => o.key === op.key && o.active);
-      if (!state) return undefined;
-      const override = parseScenarioHeader(request.headers.get(SCENARIO_HEADER));
-      const url = new URL(request.url);
-      const entry = { method: request.method, path: url.pathname + url.search, route: op.route, specId: op.specId };
+  const unsupported = unique.filter(({ op }) => typeof (http as any)[op.method] !== "function");
+  if (unsupported.length > 0) {
+    console.warn(
+      `[swaggerizer] msw has no handler for ${unsupported
+        .map(({ op }) => `${op.method.toUpperCase()} ${op.route}`)
+        .join(", ")} – those operations are not mocked.`
+    );
+  }
 
-      const custom = lookupByOperation(options.handlers, op);
-      if (custom && !override && !state.modified) {
-        const text = request.method === "GET" || request.method === "HEAD" ? undefined : await request.clone().text();
-        let body: unknown = text;
-        if (text !== undefined) {
-          try {
-            body = text.trim() ? JSON.parse(text) : undefined;
-          } catch {
-            body = text;
+  const ownHandlers: RequestHandler[] = unique.flatMap(({ op, manifest }) => {
+    const factory = (http as any)[op.method] as typeof http.get | undefined;
+    // msw has no `http.trace`: register nothing rather than throw away every other handler.
+    if (typeof factory !== "function") return [];
+    return pathsFor(op, manifest).map(route => {
+      const path = `${base}${toMswPath(route)}`;
+      return factory(path, async ({ request, params: mswParams }) => {
+        const started = Date.now();
+        const state = (await freshOperations()).find(o => o.key === op.key && o.active);
+        if (!state) return undefined;
+        const override = parseScenarioHeader(request.headers.get(SCENARIO_HEADER));
+        const url = new URL(request.url);
+        const entry = { method: request.method, path: url.pathname + url.search, route: op.route, specId: op.specId };
+
+        const custom = lookupByOperation(options.handlers, op);
+        if (custom && !override && !state.modified) {
+          const text = request.method === "GET" || request.method === "HEAD" ? undefined : await request.clone().text();
+          let body: unknown = text;
+          if (text !== undefined) {
+            try {
+              body = text.trim() ? JSON.parse(text) : undefined;
+            } catch {
+              body = text;
+            }
+          }
+          // MSW parsed the path parameters; map its sanitised names back to the spec's.
+          const params: Record<string, string> = {};
+          for (const [, name] of op.route.matchAll(/\{([^}]+)\}/g)) {
+            const value = mswParams[name.replace(/[^A-Za-z0-9_]/g, "_")];
+            if (value !== undefined) params[name] = decodeURIComponent(String(Array.isArray(value) ? value[0] : value));
+          }
+          const headers: Record<string, string> = {};
+          request.headers.forEach((value, key) => (headers[key] = value));
+          const outcome = await custom(createHandlerContext({ operation: state, method: request.method, path: url.pathname, params, query: url.searchParams, headers, body, store }));
+          if (isHandlerResult(outcome)) {
+            if (state.delay > 0) await mswDelay(state.delay);
+            reportRequest({ ...entry, status: outcome.status, example: "handler", ms: Date.now() - started });
+            return respondWith(outcome);
           }
         }
-        // MSW parsed the path parameters; map its sanitised names back to the spec's.
-        const params: Record<string, string> = {};
-        for (const [, name] of op.route.matchAll(/\{([^}]+)\}/g)) {
-          const value = mswParams[name.replace(/[^A-Za-z0-9_]/g, "_")];
-          if (value !== undefined) params[name] = decodeURIComponent(String(Array.isArray(value) ? value[0] : value));
+
+        const resolved = resolveResponse(state, override);
+        if (resolved.delay > 0) await mswDelay(resolved.delay);
+
+        if (resolved.kind === "proxy") {
+          reportRequest({ ...entry, status: 0, example: "proxy", ms: Date.now() - started });
+          return passthrough();
         }
-        const headers: Record<string, string> = {};
-        request.headers.forEach((value, key) => (headers[key] = value));
-        const outcome = await custom(createHandlerContext({ operation: state, method: request.method, path: url.pathname, params, query: url.searchParams, headers, body, store }));
-        if (isHandlerResult(outcome)) {
-          if (state.delay > 0) await mswDelay(state.delay);
-          reportRequest({ ...entry, status: outcome.status, example: "handler", ms: Date.now() - started });
-          return respondWith(outcome);
+
+        const fallback = fallbackFor.get(op.key);
+        if (fallback && resolved.variant === GENERATED && resolved.status >= 200 && resolved.status < 300) {
+          // Let orval's faker handler for this operation produce the body.
+          // orval only knows the canonical route, so hand it the de-aliased URL.
+          const canonical = applyAliases(url.pathname, manifest.aliases)[0];
+          const forFallback = canonical ? new Request(new URL(canonical + url.search, url.origin), request.clone()) : request.clone();
+          const response = await getResponse([fallback], forFallback);
+          if (response) {
+            reportRequest({ ...entry, status: response.status, example: "generated (orval)", ms: Date.now() - started });
+            return response;
+          }
         }
-      }
 
-      const resolved = resolveResponse(state, override);
-      if (resolved.delay > 0) await mswDelay(resolved.delay);
-
-      if (resolved.kind === "proxy") {
-        reportRequest({ ...entry, status: 0, example: "proxy", ms: Date.now() - started });
-        return passthrough();
-      }
-
-      const fallback = fallbackFor.get(op.key);
-      if (fallback && resolved.variant === GENERATED && resolved.status >= 200 && resolved.status < 300) {
-        // Let orval's faker handler for this operation produce the body.
-        // orval only knows the canonical route, so hand it the de-aliased URL.
-        const canonical = applyAliases(url.pathname, manifest.aliases)[0];
-        const forFallback = canonical ? new Request(new URL(canonical + url.search, url.origin), request.clone()) : request.clone();
-        const response = await getResponse([fallback], forFallback);
-        if (response) {
-          reportRequest({ ...entry, status: response.status, example: "generated (orval)", ms: Date.now() - started });
-          return response;
-        }
-      }
-
-      const headers: Record<string, string> = { ...(resolved.headers || {}), "X-Swaggerizer-Scenario": `${resolved.code}:${resolved.variant}` };
-      const noBody = resolved.status === 204 || resolved.status === 304 || request.method === "HEAD";
-      const payload = noBody ? undefined : encodeBody(resolved.body, resolved.contentType);
-      if (payload !== undefined && resolved.contentType) headers["Content-Type"] = resolved.contentType;
-      reportRequest({ ...entry, status: resolved.status, example: resolved.variant, ms: Date.now() - started });
-      return new HttpResponse(payload ?? null, { status: resolved.status, headers });
+        const headers: Record<string, string> = { ...(resolved.headers || {}), "X-Swaggerizer-Scenario": `${resolved.code}:${resolved.variant}` };
+        const noBody = resolved.status === 204 || resolved.status === 304 || request.method === "HEAD";
+        const payload = noBody ? undefined : encodeBody(resolved.body, resolved.contentType);
+        if (payload !== undefined && resolved.contentType) headers["Content-Type"] = resolved.contentType;
+        reportRequest({ ...entry, status: resolved.status, example: resolved.variant, ms: Date.now() - started });
+        return new HttpResponse(payload ?? null, { status: resolved.status, headers });
+      });
     });
-  }));
+  });
 
   if (server) void sync();
 

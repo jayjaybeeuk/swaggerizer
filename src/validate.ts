@@ -86,6 +86,26 @@ function withoutNullable(node: any): any {
   return out;
 }
 
+/**
+ * OAS 3.0/3.1: `required` on a `readOnly` property applies to responses, not requests, so a client
+ * must not be asked for it. The reverse (`writeOnly`) only matters when responses are validated.
+ */
+function withoutReadOnlyRequired(node: any): any {
+  if (Array.isArray(node)) return node.map(withoutReadOnlyRequired);
+  if (!node || typeof node !== "object") return node;
+  const out: Record<string, any> = {};
+  for (const [key, value] of Object.entries(node)) out[key] = withoutReadOnlyRequired(value);
+  if (Array.isArray(out.required) && out.properties && typeof out.properties === "object") {
+    const required = out.required.filter((name: unknown) => {
+      const property = typeof name === "string" ? out.properties[name] : undefined;
+      return !(property && typeof property === "object" && property.readOnly === true);
+    });
+    if (required.length > 0) out.required = required;
+    else delete out.required;
+  }
+  return out;
+}
+
 /** Points a schema's internal refs at the registered document so it can be compiled standalone. */
 function withBaseRefs(value: any, base: string): any {
   if (Array.isArray(value)) return value.map(entry => withBaseRefs(entry, base));
@@ -366,7 +386,7 @@ export function createValidator(doc: any, specId: string, specVersion?: string):
   const base = `urn:swaggerizer:${encodeURIComponent(specId)}`;
   const ajv = createAjv(specVersion);
   try {
-    ajv.addSchema(withoutNullable(structuredClone(doc)), base);
+    ajv.addSchema(withoutReadOnlyRequired(withoutNullable(structuredClone(doc))), base);
   } catch {
     // A document Ajv refuses to register simply leaves every check skipped, never the mock broken.
   }
@@ -376,8 +396,8 @@ export function createValidator(doc: any, specId: string, specVersion?: string):
 
   function compile(schema: any): ValidateFn | undefined {
     try {
-      // Inline operation schemas get the same `nullable` rewrite as the registered document.
-      return ajv.compile(withBaseRefs(withoutNullable(schema), base)) as ValidateFn;
+      // Inline operation schemas get the same rewrites as the registered document.
+      return ajv.compile(withBaseRefs(withoutReadOnlyRequired(withoutNullable(schema)), base)) as ValidateFn;
     } catch {
       return undefined;
     }
