@@ -1,6 +1,6 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 
 // Guards against the declared support ranges in package.json drifting below
@@ -86,6 +86,82 @@ describe("package.json support ranges", () => {
     const lockRoot = readJson(path.join(root, "package-lock.json")).packages[""];
     assert.deepEqual(lockRoot.engines, pkg.engines);
     assert.deepEqual(lockRoot.peerDependencies, pkg.peerDependencies);
+  });
+});
+
+// The supported Node version is declared in package.json and pinned again in every workflow
+// (issue #52). An engines bump that left a matrix entry or a release job behind used to fail
+// nothing.
+
+/** Every `node-version:` value a workflow pins: a one-line matrix list or a single version. */
+function workflowNodeVersions(file: string): string[] {
+  const lines = readFileSync(file, "utf8").split(/\r?\n/);
+  const versions: string[] = [];
+  for (let index = 0; index < lines.length; index++) {
+    const match = /^\s*node-version:\s*(.+)$/.exec(lines[index]);
+    if (!match) continue;
+    let value = match[1].replace(/\s+#.*$/, "").trim();
+    if (value.startsWith("[")) {
+      while (!value.includes("]") && index + 1 < lines.length) value += ` ${lines[++index].trim()}`;
+      value = value.replace(/^\[/, "").replace(/\].*$/, "");
+    }
+    for (const entry of value.split(",")) {
+      const version = entry.trim().replace(/^['"]|['"]$/g, "");
+      // `node-version: ${{ matrix.node-version }}` refers to the list, not to a version.
+      if (version !== "" && !version.includes("$")) versions.push(version);
+    }
+  }
+  return versions;
+}
+
+/**
+ * True when a workflow pin can satisfy the engines floor: `24` and `24.x` mean the latest 24.x, so
+ * they cover any floor inside 24; `24.1` does not cover `24.10`.
+ */
+function pinSatisfiesFloor(pin: string, floor: Version): boolean {
+  const parts = pin.replace(/^v/, "").split(".");
+  const major = Number(parts[0]);
+  assert.ok(Number.isFinite(major), `cannot read a Node version from "${pin}"`);
+  if (major !== floor[0]) return major > floor[0];
+  const minor = parts[1];
+  if (minor === undefined || /^[x*]$/i.test(minor)) return true;
+  if (Number(minor) !== floor[1]) return Number(minor) > floor[1];
+  const patch = parts[2];
+  if (patch === undefined || /^[x*]$/i.test(patch)) return true;
+  return Number(patch) >= floor[2];
+}
+
+describe("Node versions in the workflows", () => {
+  const pkg = readJson(path.join(root, "package.json"));
+  const workflows = path.join(root, ".github", "workflows");
+  const files = readdirSync(workflows)
+    .filter((file) => /\.ya?ml$/.test(file))
+    .map((file) => path.join(workflows, file));
+  const engines = rangeFloor(pkg.engines.node);
+
+  test("every workflow pins the Node version it runs on", () => {
+    for (const file of files) {
+      assert.ok(workflowNodeVersions(file).length > 0, `${path.basename(file)} declares no node-version`);
+    }
+  });
+
+  test("every workflow node-version satisfies engines.node", () => {
+    const inconsistent: string[] = [];
+    for (const file of files) {
+      for (const pin of workflowNodeVersions(file)) {
+        if (!pinSatisfiesFloor(pin, engines)) inconsistent.push(`${path.basename(file)}: ${pin}`);
+      }
+    }
+    assert.deepEqual(
+      inconsistent,
+      [],
+      `engines.node is "${pkg.engines.node}", which these workflow pins are below`
+    );
+  });
+
+  test("the engines floor is one of the versions a workflow actually runs", () => {
+    const majors = files.flatMap((file) => workflowNodeVersions(file)).map((pin) => Number(pin.split(".")[0]));
+    assert.ok(majors.includes(engines[0]), `no workflow tests Node ${engines[0]}, the engines floor`);
   });
 });
 

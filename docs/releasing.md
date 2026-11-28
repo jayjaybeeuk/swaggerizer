@@ -59,6 +59,10 @@ make that work, both in `publish.yml`:
   from the pull request, and a publish credential there would let any branch ship a version without
   review. For the same reason it loads only the analyser and note generator.
 
+The version (or "no relevant changes") is also posted as a comment on the pull request, edited in
+place on every push rather than added again. If the dry run reports neither, the job fails: a green
+run that analysed nothing is exactly the shape of a `contents: write` regression.
+
 What the preview proves: the commit types are right, the branch is configured, a version would be
 released, and the notes read correctly.
 
@@ -72,6 +76,11 @@ job's job — with the recovery below when it fails.
 semantic-release creates the git tag in its `prepare` step, *before* `npm publish` runs. When the
 publish fails, the tag exists but no version was released, and the next run sees no commits after
 that tag and does nothing.
+
+The release step checks the outcome: after semantic-release finishes it reads the version from the
+run and asserts `npm view swaggerizer@<version> version` returns it. When the tag exists and npm
+does not have the version, the job fails with a message naming the tag to delete, rather than
+leaving the bare `403` behind.
 
 Fix the cause, then delete the orphaned tag and re-run the workflow:
 
