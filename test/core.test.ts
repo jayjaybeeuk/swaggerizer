@@ -1,5 +1,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import {
   analyseSpecFile,
@@ -207,5 +209,89 @@ describe("contract change detection", () => {
     assert.ok(msgs.includes("info:response 200 body.b:Property 'b' is now required"));
     assert.ok(msgs.includes("info:request body.c:Optional property 'c' added"));
     assert.ok(msgs.includes("info:response 200 body.c:Optional property 'c' added"));
+  });
+
+  test("folder scan finds JSON specs whose openapi key appears after 4 KB (#17)", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "swaggerizer-scan-"));
+    const file = path.join(dir, "late.json");
+    await fs.writeFile(file, JSON.stringify({ info: { title: "Late", version: "1", description: "x".repeat(5000) }, openapi: "3.0.3", paths: {} }));
+    const { listSpecFiles } = await import("../src/spec");
+    assert.deepEqual(await listSpecFiles(dir), [file]);
+  });
+
+  test("allOf preserves enum, format, const, additionalProperties and sibling required (#18, #19, #21)", () => {
+    const makeDoc = (opts: { statusEnum: string[]; whenFmt: string; req: string[]; mapType: string; kindConst: string; nullablePet: boolean }) => ({
+      openapi: "3.1.0",
+      info: { title: "t", version: "1" },
+      components: {
+        schemas: {
+          Status: { type: "string", enum: opts.statusEnum },
+          When: { type: "string", format: opts.whenFmt },
+          Base: { type: "object", properties: { name: { type: "string" } } },
+          Pet: { type: "object", properties: { id: { type: "integer" } } }
+        }
+      },
+      paths: {
+        "/items": {
+          post: {
+            requestBody: {
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      status: { allOf: [{ $ref: "#/components/schemas/Status" }], nullable: true },
+                      when: { allOf: [{ $ref: "#/components/schemas/When" }] },
+                      base: { allOf: [{ $ref: "#/components/schemas/Base" }], required: opts.req },
+                      tags: { type: "object", additionalProperties: { type: opts.mapType } },
+                      kind: { const: opts.kindConst },
+                      pet: opts.nullablePet ? { oneOf: [{ $ref: "#/components/schemas/Pet" }, { type: "null" }] } : { $ref: "#/components/schemas/Pet" }
+                    }
+                  }
+                }
+              }
+            },
+            responses: { "200": { description: "ok" } }
+          }
+        }
+      }
+    });
+    const a = buildContract(makeDoc({ statusEnum: ["A", "B", "C"], whenFmt: "date", req: [], mapType: "string", kindConst: "cat", nullablePet: false }), "t");
+    const b = buildContract(makeDoc({ statusEnum: ["A", "B", "D"], whenFmt: "date-time", req: ["name"], mapType: "integer", kindConst: "dog", nullablePet: true }), "t");
+    const report = diffContracts(a, b);
+    const msgs = report.changes.map(c => `${c.severity}:${c.location}:${c.message}`);
+    assert.ok(msgs.some(m => m.includes("breaking:request body.status:Enum value(s) removed: \"C\"")));
+    assert.ok(msgs.some(m => m.includes("warning:request body.when:Format changed from 'date' to 'date-time'")));
+    assert.ok(msgs.some(m => m.includes("breaking:request body.base.name:Property 'name' is now required")));
+    assert.ok(msgs.some(m => m.includes("breaking:request body.tags[*]:Type changed from string to integer")));
+    assert.ok(msgs.some(m => m.includes("breaking:request body.kind:Constant value changed from \"cat\" to \"dog\"")));
+    assert.ok(msgs.some(m => m.includes("info:request body.pet:Can now be null")));
+  });
+
+  test("reordering oneOf/anyOf variants is not reported as breaking (#20)", () => {
+    const doc = (order: string[]) => ({
+      openapi: "3.0.0",
+      info: { title: "t", version: "1" },
+      components: {
+        schemas: {
+          Cat: { type: "object", properties: { meow: { type: "string" } } },
+          Dog: { type: "object", properties: { bark: { type: "string" } } }
+        }
+      },
+      paths: {
+        "/pets": {
+          get: {
+            responses: {
+              "200": {
+                description: "ok",
+                content: { "application/json": { schema: { oneOf: order.map(n => ({ $ref: `#/components/schemas/${n}` })) } } }
+              }
+            }
+          }
+        }
+      }
+    });
+    const report = diffContracts(buildContract(doc(["Cat", "Dog"]), "t"), buildContract(doc(["Dog", "Cat"]), "t"));
+    assert.equal(report.changes.length, 0);
   });
 });

@@ -483,3 +483,128 @@ describe("request validation", () => {
     assert.equal(after.status, 201);
   });
 });
+
+describe("proxy, header encoding, and per-spec routing (#22-#25)", () => {
+  test("proxy strips hop-by-hop headers and preserves multiple Set-Cookie headers (#22, #23)", async () => {
+    const upstream = http.createServer((req, res) => {
+      res.setHeader("Set-Cookie", ["a=1; Path=/", "b=2; Path=/"]);
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ keepAlive: req.headers["keep-alive"] ?? null, custom: req.headers["x-custom"] ?? null }));
+    });
+    await new Promise<void>(resolve => upstream.listen(0, "127.0.0.1", () => resolve()));
+    const uPort = (upstream.address() as any).port;
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "swaggerizer-proxy-"));
+    const specFile = path.join(tmp, "api.json");
+    await fs.writeFile(specFile, JSON.stringify({
+      openapi: "3.0.0",
+      info: { title: "P", version: "1" },
+      servers: [{ url: `http://127.0.0.1:${uPort}` }],
+      paths: { "/ping": { get: { responses: { "200": { description: "ok" } } } } }
+    }));
+    const sw = createSwaggerizer({ silent: true, ui: false });
+    await sw.load([specFile]);
+    const srv = await sw.listen(0, "127.0.0.1");
+    const port = (srv.address() as any).port;
+    try {
+      const res = await new Promise<{ status: number; body: any; setCookie: string[] }>((resolve, reject) => {
+        const req = http.request(
+          `http://127.0.0.1:${port}/ping`,
+          { headers: { "X-Swaggerizer-Scenario": "proxy", "Keep-Alive": "timeout=5", "Connection": "x-custom", "X-Custom": "dropped" } },
+          r => {
+            const chunks: Buffer[] = [];
+            r.on("data", c => chunks.push(c));
+            r.on("end", () =>
+              resolve({
+                status: r.statusCode ?? 0,
+                body: JSON.parse(Buffer.concat(chunks).toString("utf8")),
+                setCookie: (r.headers["set-cookie"] as string[] | undefined) ?? []
+              })
+            );
+          }
+        );
+        req.on("error", reject);
+        req.end();
+      });
+      assert.equal(res.status, 200);
+      assert.deepEqual(res.body, { keepAlive: null, custom: null });
+      assert.deepEqual(res.setCookie, ["a=1; Path=/", "b=2; Path=/"]);
+    } finally {
+      await sw.close();
+      upstream.close();
+    }
+  });
+
+  test("non-Latin-1 example names do not 400, and invalid custom header names are rejected (#24)", async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "swaggerizer-hdr-"));
+    const specFile = path.join(tmp, "api.json");
+    await fs.writeFile(specFile, JSON.stringify({
+      openapi: "3.0.0",
+      info: { title: "H", version: "1" },
+      paths: {
+        "/things": {
+          get: {
+            responses: {
+              "200": {
+                description: "ok",
+                content: { "application/json": { examples: { "Not found \u2013 v2": { value: { ok: true } } } } }
+              }
+            }
+          }
+        }
+      }
+    }));
+    const sw = createSwaggerizer({ silent: true, ui: false });
+    await sw.load([specFile]);
+    const srv = await sw.listen(0, "127.0.0.1");
+    const port = (srv.address() as any).port;
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/things`);
+      assert.equal(res.status, 200);
+      assert.match(res.headers.get("x-swaggerizer-scenario") || "", /^200:Not found %E2%80%93 v2$/);
+
+      const bad = await fetch(`http://127.0.0.1:${port}/swaggerizer/api/select`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ method: "get", route: "/things", custom: { status: 200, headers: { "Bad Name": "v" } } })
+      });
+      assert.equal(bad.status, 400);
+    } finally {
+      await sw.close();
+    }
+  });
+
+  test("base paths and aliases from one spec do not apply to another spec (#25)", async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "swaggerizer-scope-"));
+    const specA = path.join(tmp, "a.json");
+    const specB = path.join(tmp, "b.json");
+    await fs.writeFile(specA, JSON.stringify({
+      openapi: "3.0.0",
+      info: { title: "A", version: "1" },
+      servers: [{ url: "http://127.0.0.1/v1" }],
+      paths: { "/items": { get: { responses: { "200": { description: "ok" } } } } }
+    }));
+    await fs.writeFile(specB, JSON.stringify({
+      openapi: "3.0.0",
+      info: { title: "B", version: "1" },
+      paths: {
+        "/widgets/{wid}": {
+          get: {
+            parameters: [{ name: "wid", in: "path", required: true, schema: { type: "integer" } }],
+            responses: { "200": { description: "ok" } }
+          }
+        }
+      }
+    }));
+    const sw = createSwaggerizer({ silent: true, ui: false, validate: "enforce" });
+    await sw.loadConfig({ specs: { a: { file: specA, aliases: { "/gw/": "/" } }, b: { file: specB } } });
+    const srv = await sw.listen(0, "127.0.0.1");
+    const port = (srv.address() as any).port;
+    try {
+      assert.equal((await fetch(`http://127.0.0.1:${port}/v1/widgets/5`)).status, 404);
+      assert.equal((await fetch(`http://127.0.0.1:${port}/gw/widgets/5`)).status, 404);
+      assert.equal((await fetch(`http://127.0.0.1:${port}/widgets/5`)).status, 200);
+    } finally {
+      await sw.close();
+    }
+  });
+});
