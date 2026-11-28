@@ -78,6 +78,25 @@ describe("orval generation with contract gating", () => {
     assert.equal((await checkChanges(specDir, out)).reports.every(r => r.changes.length === 0), true);
   });
 
+  test("naming one spec file diffs just that spec, not the others as removed", async () => {
+    const { reports } = await checkChanges(path.join(specDir, "petstore.yaml"), out);
+    assert.deepEqual(reports.map(r => r.specId), ["petstore"]);
+    assert.equal(reports.some(r => /spec file removed/.test(r.title ?? "")), false);
+  });
+
+  test("generating one spec file leaves the other specs' snapshots and index entries alone", async () => {
+    const ordersSnapshot = path.join(out, "orders", CONTRACT_FILE);
+    const before = await fs.readFile(ordersSnapshot, "utf8");
+    const result = await generate({ specs: path.join(specDir, "petstore.yaml"), output: out, silent: true, yes: true, mock: false });
+    assert.deepEqual(result.generated, ["petstore"]);
+    assert.equal(await fs.readFile(ordersSnapshot, "utf8"), before, "orders snapshot untouched");
+    const index = await fs.readFile(path.join(out, "index.ts"), "utf8");
+    assert.match(index, /export \* as orders from "\.\/orders\/orders";/);
+    assert.match(index, /export \* as petstore from "\.\/petstore\/petstore";/);
+    assert.match(index, /manifests = \[ordersManifest, petstoreManifest\]/, "index keeps its order");
+    assert.equal((await checkChanges(specDir, out)).reports.some(r => r.specId === "orders" && r.changes.length > 0), false);
+  });
+
   test("removing a spec file is reported as breaking, then acknowledged after generation", async () => {
     await fs.rm(path.join(specDir, "orders.yaml"));
     const { reports } = await checkChanges(specDir, out);

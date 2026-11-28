@@ -13,7 +13,7 @@ import {
   type Contract,
   type FailOn
 } from "./contract";
-import { CONTRACT_FILE, INDEX_FILE, WRAPPER_FILE, outputDirs } from "./paths";
+import { CONTRACT_FILE, INDEX_FILE, WRAPPER_FILE, isUrl, outputDirs } from "./paths";
 import { analyseSpecFile, resolveSpecInputs, specIdFor, type AnalysedSpec } from "./spec";
 import { applyOverlays, unmatchedKeys, type SpecConfig, type SwaggerizerConfig } from "./config";
 import type { ChangeReport, ScenarioMap, SwaggerizerManifest } from "./types";
@@ -96,6 +96,33 @@ function orphanSnapshots(output: string, ids: Set<string>): Contract[] {
   return out;
 }
 
+/**
+ * True when the inputs cover the whole set of specs (no inputs beyond the config, or only folders),
+ * so a snapshot without a matching spec means its spec file was removed. Naming individual files
+ * or URLs processes just those, and every other snapshot is left alone.
+ */
+function coversAllSpecs(specInputs: string | string[] | undefined): boolean {
+  return ([] as string[]).concat(specInputs ?? []).every(input => {
+    if (isUrl(input)) return false;
+    try {
+      return fs.statSync(path.resolve(input)).isDirectory();
+    } catch {
+      return false;
+    }
+  });
+}
+
+/** Entries of an existing index.ts, so a run over some of the specs keeps the others exported. */
+function readIndexEntries(file: string): Array<{ id: string; clientModule: string }> {
+  let source: string;
+  try {
+    source = fs.readFileSync(file, "utf8");
+  } catch {
+    return [];
+  }
+  return [...source.matchAll(/^export \* as \w+ from "\.\/([^"/]+)\/([^"]+)";$/gm)].map(m => ({ id: m[1], clientModule: m[2] }));
+}
+
 export interface SpecTarget {
   id: string;
   /** Local file or URL. */
@@ -168,7 +195,8 @@ export async function checkChanges(
     }
     reports.push(diffContracts(snapshot, spec.contract, "snapshot"));
   }
-  for (const orphan of orphanSnapshots(root, new Set(specs.map(s => s.id)))) {
+  const orphans = coversAllSpecs(specInputs) ? orphanSnapshots(root, new Set(specs.map(s => s.id))) : [];
+  for (const orphan of orphans) {
     // The spec file is gone: everything it declared will disappear from the generated code.
     const report = diffContracts(orphan, { ...orphan, operations: {} }, "snapshot");
     report.title = `${orphan.title ?? orphan.specId} (spec file removed)`;
@@ -393,15 +421,26 @@ export async function generate(options: GenerateOptions): Promise<GenerateResult
 
   // Specs whose file was removed: the removal has now been accepted, so record it in their
   // snapshot (it stops being reported) and leave the stale folder for the user to delete.
-  for (const orphan of orphanSnapshots(output, new Set(specs.map(s => s.id)))) {
+  // Only when every spec was processed: a run over named files leaves the other specs alone.
+  const allSpecs = coversAllSpecs(options.specs);
+  const orphans = allSpecs ? orphanSnapshots(output, new Set(specs.map(s => s.id))) : [];
+  for (const orphan of orphans) {
     const file = path.join(output, orphan.specId, CONTRACT_FILE);
     fs.writeFileSync(file, JSON.stringify({ ...orphan, operations: {}, removedAt: new Date().toISOString() }, null, 2) + "\n");
     say(`  ${orphan.specId}: spec file removed — ${path.join(path.relative(process.cwd(), output), orphan.specId)} is no longer used and can be deleted.`);
   }
 
-  if (entries.length) {
+  // A run over some of the specs keeps the index entries of the specs it did not touch.
+  const processed = new Set(specs.map(s => s.id));
+  let indexEntries = entries;
+  if (!allSpecs) {
+    const previous = readIndexEntries(path.join(output, INDEX_FILE));
+    indexEntries = previous.flatMap(e => (processed.has(e.id) ? entries.filter(n => n.id === e.id) : [e]));
+    indexEntries.push(...entries.filter(n => !previous.some(e => e.id === n.id)));
+  }
+  if (indexEntries.length) {
     fs.mkdirSync(output, { recursive: true });
-    fs.writeFileSync(path.join(output, INDEX_FILE), renderIndex(entries, runtimeImportFor(runtimeImport, output)));
+    fs.writeFileSync(path.join(output, INDEX_FILE), renderIndex(indexEntries, runtimeImportFor(runtimeImport, output)));
   }
   say(entries.length === generated.length
     ? `Done: ${generated.length} spec(s) generated in ${path.relative(process.cwd(), output) || output}`

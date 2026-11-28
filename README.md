@@ -397,6 +397,8 @@ What is checked, judged from the point of view of code using the generated clien
 
 Renaming a path parameter (`/pets/{id}` → `/pets/{petId}`) isn't reported, because the generated call doesn't change.
 
+"Spec file removed" is only reported when the whole set of specs is checked: a folder, or the specs in the config. If you pass individual spec files or URLs (`--folder specs/petstore.yaml`), `diff` and `generate` work on just those and leave the other specs' snapshots and `index.ts` entries alone.
+
 ## Request validation
 
 `serve --validate enforce` checks every matched request against the spec and answers `400` when it does not fit, so the mock cannot prove an integration the real API will reject:
