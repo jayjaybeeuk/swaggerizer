@@ -27,6 +27,7 @@ import {
   type Validator
 } from "./validate";
 import { CONTRACT_FILE, isUrl, outputDirs } from "./paths";
+import { specRequestHeaders } from "./headers";
 import {
   applyOverlays,
   createHandlerContext,
@@ -57,7 +58,7 @@ const MAX_BODY_BYTES = 5 * 1024 * 1024;
 export interface SwaggerizerOptions {
   /** Spec files, folders and/or URLs to load. */
   specs?: string | string[];
-  /** Request headers for spec URLs (a spec config's own `headers` win). */
+  /** Request headers for spec URLs, e.g. from `-H`. They win over the config's top-level and per-spec `headers`. */
   headers?: Record<string, string>;
   /** Path of the admin API and page (default `swaggerizer`, served at `/swaggerizer`). */
   endpoint?: string;
@@ -398,7 +399,7 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
       for (let n = 2; usedIds.has(id); n++) id = `${specIdFor(file)}-${n}`;
       usedIds.add(id);
       try {
-        const analysed = await analyseSpecFile(file, id, { headers: { ...configHeaders, ...(options.headers || {}), ...(configFor(id).headers || {}) } });
+        const analysed = await analyseSpecFile(file, id, { headers: specRequestHeaders(configHeaders, configFor(id).headers, options.headers) });
         const cfg = configFor(id);
         analysed.operations = applyOverlays(analysed.operations, cfg.scenarios);
         for (const key of unmatchedKeys(cfg.scenarios, analysed.operations)) {

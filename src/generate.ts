@@ -14,6 +14,7 @@ import {
   type FailOn
 } from "./contract";
 import { CONTRACT_FILE, INDEX_FILE, WRAPPER_FILE, isUrl, outputDirs } from "./paths";
+import { specRequestHeaders } from "./headers";
 import { analyseSpecFile, resolveSpecInputs, specIdFor, type AnalysedSpec } from "./spec";
 import { applyOverlays, unmatchedKeys, type SpecConfig, type SwaggerizerConfig } from "./config";
 import type { ChangeReport, ScenarioMap, SwaggerizerManifest } from "./types";
@@ -41,11 +42,11 @@ export interface GenerateOptions {
   check?: boolean;
   /** Asked when changes exceed `failOn` and `yes` is not set. Resolve true to continue. */
   confirm?: (reports: ChangeReport[]) => Promise<boolean>;
-  /** Module the generated code imports the runtime from (default "swaggerizer/msw"). A path starting with "." is resolved from the cwd. */
+  /** Module the generated code imports the runtime from (default "swaggerizer/msw"). A path starting with "." is resolved from the cwd (`loadConfig` makes a config file's relative path absolute). */
   runtimeImport?: string;
   /** Extra orval `output` options, merged over Swaggerizer's defaults. */
   orval?: Record<string, unknown>;
-  /** Request headers for spec URLs (a spec config's own `headers` win). */
+  /** Request headers for spec URLs, e.g. from `-H`. They win over the config's top-level and per-spec `headers`. */
   headers?: Record<string, string>;
   verbose?: boolean;
   silent?: boolean;
@@ -84,14 +85,24 @@ function camel(text: string): string {
   return p.charAt(0).toLowerCase() + p.slice(1);
 }
 
-/** Snapshots of specs that were generated before but are no longer among the inputs. */
-function orphanSnapshots(output: string, ids: Set<string>): Contract[] {
+/**
+ * Snapshots of specs that were generated before but are no longer among the inputs. A snapshot
+ * belongs to a spec by the `specId` saved inside it (a spec's `output` can be any folder, so the
+ * folder name proves nothing), and a folder a current spec generates into is never an orphan.
+ */
+function orphanSnapshots(output: string, specs: Array<{ id: string; config: SpecConfig }>): Array<{ snapshot: Contract; dir: string }> {
   if (!fs.existsSync(output)) return [];
-  const out: Contract[] = [];
+  const ids = new Set(specs.map(s => s.id));
+  const dirs = new Set(specs.map(s => outputDirs(s.id, output, s.config).dir));
+  const out: Array<{ snapshot: Contract; dir: string }> = [];
   for (const entry of fs.readdirSync(output, { withFileTypes: true })) {
-    if (!entry.isDirectory() || ids.has(entry.name)) continue;
-    const snapshot = readJson<Contract>(path.join(output, entry.name, CONTRACT_FILE));
-    if (snapshot?.operations && Object.keys(snapshot.operations).length > 0) out.push(snapshot);
+    if (!entry.isDirectory()) continue;
+    const dir = path.join(output, entry.name);
+    if (dirs.has(dir)) continue;
+    const snapshot = readJson<Contract>(path.join(dir, CONTRACT_FILE));
+    if (!snapshot?.operations || Object.keys(snapshot.operations).length === 0) continue;
+    if (ids.has(snapshot.specId ?? entry.name)) continue;
+    out.push({ snapshot, dir });
   }
   return out;
 }
@@ -143,8 +154,8 @@ export async function resolveTargets(specInputs: string | string[] | undefined, 
   return targets;
 }
 
-async function analyseTarget(target: SpecTarget, headers?: Record<string, string>): Promise<AnalysedSpec & { config: SpecConfig }> {
-  const spec = await analyseSpecFile(target.input, target.id, { headers: { ...(headers || {}), ...(target.config.headers || {}) } });
+async function analyseTarget(target: SpecTarget, configHeaders?: Record<string, string>, headers?: Record<string, string>): Promise<AnalysedSpec & { config: SpecConfig }> {
+  const spec = await analyseSpecFile(target.input, target.id, { headers: specRequestHeaders(configHeaders, target.config.headers, headers) });
   spec.operations = applyOverlays(spec.operations, target.config.scenarios);
   for (const key of unmatchedKeys(target.config.scenarios, spec.operations)) {
     spec.warnings.push(`Scenario overlay '${key}' matches no operation`);
@@ -157,11 +168,12 @@ export async function checkChanges(
   specInputs: string | string[] | undefined,
   output: string | undefined,
   config?: SwaggerizerConfig,
-  headers: Record<string, string> | undefined = config?.headers
+  /** Request headers for spec URLs; they win over the config's top-level and per-spec `headers`. */
+  headers?: Record<string, string>
 ): Promise<{ specs: Array<AnalysedSpec & { config: SpecConfig }>; reports: ChangeReport[] }> {
   const targets = await resolveTargets(specInputs, config);
   const specs: Array<AnalysedSpec & { config: SpecConfig }> = [];
-  for (const target of targets) specs.push(await analyseTarget(target, headers));
+  for (const target of targets) specs.push(await analyseTarget(target, config?.headers, headers));
   const root = path.resolve(output ?? config?.output ?? "src/api");
   const reports: ChangeReport[] = [];
   for (const spec of specs) {
@@ -187,7 +199,7 @@ export async function checkChanges(
     }
     reports.push(diffContracts(snapshot, spec.contract, "snapshot"));
   }
-  for (const orphan of orphanSnapshots(root, new Set(specs.map(s => s.id)))) {
+  for (const { snapshot: orphan } of orphanSnapshots(root, specs)) {
     // The spec file is gone: everything it declared will disappear from the generated code.
     const report = diffContracts(orphan, { ...orphan, operations: {} }, "snapshot");
     report.title = `${orphan.title ?? orphan.specId} (spec file removed)`;
@@ -299,7 +311,27 @@ export function renderWrapper(spec: AnalysedSpec, manifest: SwaggerizerManifest,
   return lines.join("\n");
 }
 
-export function renderIndex(entries: Array<{ id: string; clientModule: string }>, runtimeImport: string): string {
+/**
+ * The one module that holds a spec's whole generated client, as a path relative to `dir` without
+ * the extension, worked out from orval's effective output and checked against the files it wrote.
+ * `split`/`single` write `<target>.ts`, except the angular client in `split` mode, which writes
+ * `<target>.service.ts`. `tags-split` writes one folder per tag plus an `index.ts` re-exporting
+ * them all. `tags` writes one file per tag and no index, so there is no single module to export.
+ */
+export function findClientModule(dir: string, orvalOutput: Record<string, unknown>): string | undefined {
+  const target = typeof orvalOutput.target === "string" ? path.resolve(orvalOutput.target) : undefined;
+  if (!target) return undefined;
+  const base = target.replace(/\.(ts|tsx)$/, "");
+  const mode = typeof orvalOutput.mode === "string" ? orvalOutput.mode : "single";
+  let candidates: string[];
+  if (mode === "tags") candidates = [];
+  else if (mode === "tags-split") candidates = [path.join(path.dirname(target), "index.ts")];
+  else candidates = [`${base}.ts`, `${base}.service.ts`];
+  const file = candidates.find(c => fs.existsSync(c));
+  return file ? path.relative(dir, file).replace(/\.ts$/, "").split(path.sep).join("/") : undefined;
+}
+
+export function renderIndex(entries: Array<{ id: string; clientModule: string | undefined }>, runtimeImport: string): string {
   const lines = [
     "/** Generated by Swaggerizer — do not edit by hand. Re-run `swaggerizer generate` instead. */",
     `import { createSwaggerizerMocks, type SwaggerizerMswOptions } from "${runtimeImport}";`
@@ -308,7 +340,11 @@ export function renderIndex(entries: Array<{ id: string; clientModule: string }>
     lines.push(`import { manifest as ${camel(e.id)}Manifest, fallbackHandlers as ${camel(e.id)}Fallback } from "./${e.id}/swaggerizer";`);
   }
   lines.push("");
-  for (const e of entries) lines.push(`export * as ${camel(e.id)} from "./${e.id}/${e.clientModule}";`);
+  for (const e of entries) {
+    lines.push(e.clientModule
+      ? `export * as ${camel(e.id)} from "./${e.id}/${e.clientModule}";`
+      : `// ${e.id}: orval wrote no single client module (e.g. mode "tags" writes one file per tag), so import the client from ./${e.id}/ directly.`);
+  }
   lines.push(
     "",
     `export const manifests = [${entries.map(e => `${camel(e.id)}Manifest`).join(", ")}];`,
@@ -329,9 +365,9 @@ export function renderIndex(entries: Array<{ id: string; clientModule: string }>
   return lines.join("\n");
 }
 
-/** Bare module names pass through; relative paths are resolved from the cwd and re-relativised per file. */
+/** Bare module names pass through; relative paths (from the cwd) and absolute ones are re-relativised per file. */
 function runtimeImportFor(runtimeImport: string, fromDir: string): string {
-  if (!runtimeImport.startsWith(".")) return runtimeImport;
+  if (!runtimeImport.startsWith(".") && !path.isAbsolute(runtimeImport)) return runtimeImport;
   const rel = path.relative(fromDir, path.resolve(runtimeImport)).split(path.sep).join("/");
   return rel.startsWith(".") ? rel : `./${rel}`;
 }
@@ -351,7 +387,7 @@ export async function generate(options: GenerateOptions): Promise<GenerateResult
   const failOn: FailOn = options.failOn ?? "breaking";
   const runtimeImport = options.runtimeImport ?? options.config?.runtimeImport ?? "swaggerizer/msw";
 
-  const { specs, reports } = await checkChanges(options.specs, output, options.config, options.headers ?? options.config?.headers);
+  const { specs, reports } = await checkChanges(options.specs, output, options.config, options.headers);
   for (const report of reports) say(formatReport(report, { color: options.color, verbose: options.verbose }) + "\n");
 
   const blocked = reports.some(r => exceedsThreshold(r, failOn));
@@ -367,7 +403,7 @@ export async function generate(options: GenerateOptions): Promise<GenerateResult
 
   const saved = options.stateFile ? readJson<{ scenarios?: ScenarioMap }>(options.stateFile)?.scenarios : undefined;
   const generated: string[] = [];
-  const entries: Array<{ id: string; clientModule: string }> = [];
+  const entries: Array<{ id: string; clientModule: string | undefined }> = [];
 
   for (const spec of specs) {
     const { dir, mocksDir } = outputDirs(spec.id, output, spec.config);
@@ -407,15 +443,19 @@ export async function generate(options: GenerateOptions): Promise<GenerateResult
     );
     generated.push(spec.id);
     // Only specs in the default layout (<output>/<id>/) go in the aggregate index.
-    if (!spec.config.output && !spec.config.mocksOutput) entries.push({ id: spec.id, clientModule: spec.id });
+    if (!spec.config.output && !spec.config.mocksOutput) {
+      const clientModule = findClientModule(dir, orvalOutput);
+      if (!clientModule) say(`  ! ${spec.id}: no single client module to re-export from ${INDEX_FILE}; import the client from its folder.`);
+      entries.push({ id: spec.id, clientModule });
+    }
   }
 
   // Specs whose file was removed: the removal has now been accepted, so record it in their
   // snapshot (it stops being reported) and leave the stale folder for the user to delete.
-  for (const orphan of orphanSnapshots(output, new Set(specs.map(s => s.id)))) {
-    const file = path.join(output, orphan.specId, CONTRACT_FILE);
+  for (const { snapshot: orphan, dir } of orphanSnapshots(output, specs)) {
+    const file = path.join(dir, CONTRACT_FILE);
     fs.writeFileSync(file, JSON.stringify({ ...orphan, operations: {}, removedAt: new Date().toISOString() }, null, 2) + "\n");
-    say(`  ${orphan.specId}: spec file removed — ${path.join(path.relative(process.cwd(), output), orphan.specId)} is no longer used and can be deleted.`);
+    say(`  ${orphan.specId}: spec file removed — ${path.relative(process.cwd(), dir) || dir} is no longer used and can be deleted.`);
   }
 
   if (entries.length) {
