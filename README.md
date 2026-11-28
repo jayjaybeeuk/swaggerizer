@@ -318,7 +318,9 @@ export default defineConfig({
 });
 ```
 
-Imports in the config file are resolved with the `paths` from `tsconfig.base.json` or `tsconfig.json`, so monorepo aliases work. Set `tsconfig` in the config to use a different file. Relative paths in the config are relative to the config file.
+Imports in the config file are resolved with the `paths` from `tsconfig.base.json` or `tsconfig.json`, so monorepo aliases work. Set `tsconfig` in the config to use a different file.
+
+Relative paths in the config are relative to the config file, not the folder you run `swaggerizer` from: `file`, `output`, `mocksOutput`, `stateFile`, a `runtimeImport` that starts with `./` or `../` (a package name such as `swaggerizer/msw` is left alone), and the module paths in a spec's `orval.override` — `mutator`, `transformer`, `formData`, `formUrlEncoded`, `paramsSerializer`, `paramsFilter`, `query.queryKey` / `queryOptions` / `mutationOptions`, `zod.params`, `zod.preprocess.*` and `fetch.jsonReviver`, both directly under `override` and inside each `override.operations` / `override.tags` entry. As in orval, a bare module path such as `tools/api/request.ts` counts as a file only when it exists next to the config; otherwise it is kept as a package or tsconfig alias. Any other path-valued orval option (for example `schemas`, `operationSchemas` or `mock.path`) is passed to orval unchanged and resolved from the working directory, so give those as absolute paths. Command-line flags such as `--runtime-import` stay relative to the working directory.
 
 #### Scenario overlays
 
@@ -354,7 +356,7 @@ specs: {
 }
 ```
 
-- On the command line, `-H 'Name: value'` adds a header to every spec URL (`serve`, `generate`, `diff` and `pull`).
+- On the command line, `-H 'Name: value'` adds a header to every spec URL (`serve`, `generate`, `diff` and `pull`). When the same header is set in more than one place, `-H` wins over a spec's own `headers`, which win over the top-level `headers`. Header names are case-insensitive, so `-H 'authorization: …'` replaces a configured `Authorization`.
 - `generate` hands orval the copy Swaggerizer fetched, so orval never downloads the spec itself.
 - For safety, a `$ref` that points to a *different* host on your network (`localhost`, private addresses) is still refused. Bundle such specs first, or pull them into a file.
 - Keep tokens in environment variables, not in the config file.
