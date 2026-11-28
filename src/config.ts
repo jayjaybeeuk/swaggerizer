@@ -198,6 +198,15 @@ export function applyOverlays(operations: CatalogueOperation[], overlays: Scenar
   });
 }
 
+/** `decodeURIComponent` for one path segment: malformed input such as `100%` stays as it arrived. */
+export function decodeSegment(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 /** Path parameters of `route` in `path` (path relative to any base path). */
 export function extractParams(route: string, path: string): Record<string, string> {
   const names = [...route.matchAll(/\{([^}]+)\}/g)].map(m => m[1]);
@@ -208,7 +217,7 @@ export function extractParams(route: string, path: string): Record<string, strin
     .join("");
   const match = new RegExp(`^${pattern}/?$`).exec(path);
   if (!match) return {};
-  return Object.fromEntries(names.map((n, i) => [n, decodeURIComponent(match[i + 1])]));
+  return Object.fromEntries(names.map((n, i) => [n, decodeSegment(match[i + 1])]));
 }
 
 export function createHandlerContext(base: Omit<HandlerContext, "json" | "empty">): HandlerContext {

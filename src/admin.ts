@@ -25,6 +25,8 @@ export interface AdminContext {
   setSpecEnabled: (id: string, enabled: boolean) => SpecSummary;
   reload: () => Promise<SwaggerizerState>;
   getRequestLog: (sinceId?: number) => RequestLogEntry[];
+  /** Changes when the process does, so a page can tell the log's ids restarted. */
+  logEpoch: string;
   recordRequest: (entry: Omit<RequestLogEntry, "id" | "time">) => RequestLogEntry;
   getSpecDocument: (id: string) => any;
   getValidation: () => ValidationInfo;
@@ -176,7 +178,7 @@ export function registerAdmin(ctx: AdminContext) {
       if (path === "/api/log") {
         if (method === "GET") {
           const since = Number(query.get("since") || 0);
-          sendJson(res, 200, { entries: ctx.getRequestLog(Number.isFinite(since) ? since : 0) });
+          sendJson(res, 200, { entries: ctx.getRequestLog(Number.isFinite(since) ? since : 0), epoch: ctx.logEpoch });
           return true;
         }
         if (method === "POST") {
