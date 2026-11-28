@@ -356,7 +356,7 @@ specs: {
 }
 ```
 
-- On the command line, `-H 'Name: value'` adds a header to every spec URL (`serve`, `generate`, `diff` and `pull`).
+- On the command line, `-H 'Name: value'` adds a header to every spec URL (`serve`, `generate`, `diff` and `pull`). When the same header is set in more than one place, `-H` wins over a spec's own `headers`, which win over the top-level `headers`. Header names are case-insensitive, so `-H 'authorization: …'` replaces a configured `Authorization`.
 - `generate` hands orval the copy Swaggerizer fetched, so orval never downloads the spec itself.
 - For safety, a `$ref` that points to a *different* host on your network (`localhost`, private addresses) is still refused. Bundle such specs first, or pull them into a file.
 - Keep tokens in environment variables, not in the config file.

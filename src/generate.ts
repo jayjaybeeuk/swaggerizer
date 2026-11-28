@@ -14,6 +14,7 @@ import {
   type FailOn
 } from "./contract";
 import { CONTRACT_FILE, INDEX_FILE, WRAPPER_FILE, outputDirs } from "./paths";
+import { specRequestHeaders } from "./headers";
 import { analyseSpecFile, resolveSpecInputs, specIdFor, type AnalysedSpec } from "./spec";
 import { applyOverlays, unmatchedKeys, type SpecConfig, type SwaggerizerConfig } from "./config";
 import type { ChangeReport, ScenarioMap, SwaggerizerManifest } from "./types";
@@ -45,7 +46,7 @@ export interface GenerateOptions {
   runtimeImport?: string;
   /** Extra orval `output` options, merged over Swaggerizer's defaults. */
   orval?: Record<string, unknown>;
-  /** Request headers for spec URLs (a spec config's own `headers` win). */
+  /** Request headers for spec URLs, e.g. from `-H`. They win over the config's top-level and per-spec `headers`. */
   headers?: Record<string, string>;
   verbose?: boolean;
   silent?: boolean;
@@ -134,8 +135,8 @@ export async function resolveTargets(specInputs: string | string[] | undefined, 
   return targets;
 }
 
-async function analyseTarget(target: SpecTarget, headers?: Record<string, string>): Promise<AnalysedSpec & { config: SpecConfig }> {
-  const spec = await analyseSpecFile(target.input, target.id, { headers: { ...(headers || {}), ...(target.config.headers || {}) } });
+async function analyseTarget(target: SpecTarget, configHeaders?: Record<string, string>, headers?: Record<string, string>): Promise<AnalysedSpec & { config: SpecConfig }> {
+  const spec = await analyseSpecFile(target.input, target.id, { headers: specRequestHeaders(configHeaders, target.config.headers, headers) });
   spec.operations = applyOverlays(spec.operations, target.config.scenarios);
   for (const key of unmatchedKeys(target.config.scenarios, spec.operations)) {
     spec.warnings.push(`Scenario overlay '${key}' matches no operation`);
@@ -148,11 +149,12 @@ export async function checkChanges(
   specInputs: string | string[] | undefined,
   output: string | undefined,
   config?: SwaggerizerConfig,
-  headers: Record<string, string> | undefined = config?.headers
+  /** Request headers for spec URLs; they win over the config's top-level and per-spec `headers`. */
+  headers?: Record<string, string>
 ): Promise<{ specs: Array<AnalysedSpec & { config: SpecConfig }>; reports: ChangeReport[] }> {
   const targets = await resolveTargets(specInputs, config);
   const specs: Array<AnalysedSpec & { config: SpecConfig }> = [];
-  for (const target of targets) specs.push(await analyseTarget(target, headers));
+  for (const target of targets) specs.push(await analyseTarget(target, config?.headers, headers));
   const root = path.resolve(output ?? config?.output ?? "src/api");
   const reports: ChangeReport[] = [];
   for (const spec of specs) {
@@ -342,7 +344,7 @@ export async function generate(options: GenerateOptions): Promise<GenerateResult
   const failOn: FailOn = options.failOn ?? "breaking";
   const runtimeImport = options.runtimeImport ?? options.config?.runtimeImport ?? "swaggerizer/msw";
 
-  const { specs, reports } = await checkChanges(options.specs, output, options.config, options.headers ?? options.config?.headers);
+  const { specs, reports } = await checkChanges(options.specs, output, options.config, options.headers);
   for (const report of reports) say(formatReport(report, { color: options.color, verbose: options.verbose }) + "\n");
 
   const blocked = reports.some(r => exceedsThreshold(r, failOn));
