@@ -25,8 +25,10 @@
             "application/json"
           ],
           "schema": {
+            "ref": "Pets",
             "type": "array",
             "items": {
+              "ref": "Pet",
               "type": "object",
               "properties": {
                 "id": {
@@ -62,6 +64,7 @@
             "application/json"
           ],
           "schema": {
+            "ref": "Error",
             "type": "object",
             "properties": {
               "code": {
@@ -91,6 +94,7 @@
           "application/json"
         ],
         "schema": {
+          "ref": "NewPet",
           "type": "object",
           "properties": {
             "name": {
@@ -121,6 +125,7 @@
             "application/json"
           ],
           "schema": {
+            "ref": "Pet",
             "type": "object",
             "properties": {
               "id": {
@@ -155,6 +160,7 @@
             "application/json"
           ],
           "schema": {
+            "ref": "ValidationError",
             "type": "object",
             "properties": {
               "errorList": {
@@ -197,6 +203,7 @@
             "application/json"
           ],
           "schema": {
+            "ref": "Pet",
             "type": "object",
             "properties": {
               "id": {
@@ -231,6 +238,7 @@
             "application/json"
           ],
           "schema": {
+            "ref": "Error",
             "type": "object",
             "properties": {
               "code": {
@@ -273,6 +281,7 @@
             "application/json"
           ],
           "schema": {
+            "ref": "Error",
             "type": "object",
             "properties": {
               "code": {
@@ -292,5 +301,5 @@
       }
     }
   },
-  "generatedAt": "2026-11-14T17:20:07.962Z"
+  "generatedAt": "2026-11-28T08:35:25.122Z"
 }
