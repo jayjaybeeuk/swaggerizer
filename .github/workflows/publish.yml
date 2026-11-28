@@ -9,19 +9,27 @@ name: Release
 #
 # The workflow is only half of the setup: npm must trust it. See docs/releasing.md, including the
 # "Allow npm publish" permission that a new trusted publisher does not get by default.
+#
+# Pull requests get a dry run that prints the version and notes the merge would release. It holds
+# no npm credential, so it cannot publish - see the `preview` job.
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
-# One release at a time; a queued run picks up every commit merged meanwhile.
+# One release at a time per ref: a queued run on main picks up every commit merged meanwhile, and a
+# pull request's preview cannot block it.
 concurrency:
-  group: release
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   test:
     name: Test Node ${{ matrix.node-version }} on ${{ matrix.os }}
+    # ci.yml already runs this matrix on pull requests.
+    if: github.event_name != 'pull_request'
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
@@ -36,8 +44,46 @@ jobs:
       - run: npm ci
       - run: npm test
 
+  preview:
+    name: Release dry run (no tag, no publish)
+    # Fork pull requests get a read-only token and no OIDC, so they are skipped rather than failed.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      # semantic-release's own auth probe is a `git push --dry-run` to the release branch; without
+      # write it aborts before it reports a version.
+      contents: write
+      # No `id-token: write`, deliberately. A pull_request run executes the workflow file from the
+      # pull request, so an npm publish credential here would let any branch publish a version
+      # without review. The dry run therefore loads only the analyser and the note generator, which
+      # need no registry access.
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      # Same npm the release job uses, so a preview cannot pass on a CLI that cannot publish.
+      - name: Use an npm that can do trusted publishing
+        run: |
+          npm install --global npm@^11.5.1
+          npm --version
+      - run: npm ci
+      - name: Preview the release this pull request would produce
+        run: npx semantic-release --dry-run --plugins @semantic-release/commit-analyzer,@semantic-release/release-notes-generator
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # semantic-release stops immediately on pull_request events ("a new version won't be
+          # published"), before it verifies or analyses anything. Present the merge commit as what
+          # it becomes once merged - a push to main - so the version is really calculated from the
+          # commits this pull request adds.
+          GITHUB_EVENT_NAME: push
+          GITHUB_REF: refs/heads/main
+
   release:
     name: Release & Publish to npm
+    if: github.event_name != 'pull_request'
     needs: test
     runs-on: ubuntu-latest
     permissions:
