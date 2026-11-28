@@ -42,7 +42,7 @@ export interface GenerateOptions {
   check?: boolean;
   /** Asked when changes exceed `failOn` and `yes` is not set. Resolve true to continue. */
   confirm?: (reports: ChangeReport[]) => Promise<boolean>;
-  /** Module the generated code imports the runtime from (default "swaggerizer/msw"). A path starting with "." is resolved from the cwd. */
+  /** Module the generated code imports the runtime from (default "swaggerizer/msw"). A path starting with "." is resolved from the cwd (`loadConfig` makes a config file's relative path absolute). */
   runtimeImport?: string;
   /** Extra orval `output` options, merged over Swaggerizer's defaults. */
   orval?: Record<string, unknown>;
@@ -85,14 +85,24 @@ function camel(text: string): string {
   return p.charAt(0).toLowerCase() + p.slice(1);
 }
 
-/** Snapshots of specs that were generated before but are no longer among the inputs. */
-function orphanSnapshots(output: string, ids: Set<string>): Contract[] {
+/**
+ * Snapshots of specs that were generated before but are no longer among the inputs. A snapshot
+ * belongs to a spec by the `specId` saved inside it (a spec's `output` can be any folder, so the
+ * folder name proves nothing), and a folder a current spec generates into is never an orphan.
+ */
+function orphanSnapshots(output: string, specs: Array<{ id: string; config: SpecConfig }>): Array<{ snapshot: Contract; dir: string }> {
   if (!fs.existsSync(output)) return [];
-  const out: Contract[] = [];
+  const ids = new Set(specs.map(s => s.id));
+  const dirs = new Set(specs.map(s => outputDirs(s.id, output, s.config).dir));
+  const out: Array<{ snapshot: Contract; dir: string }> = [];
   for (const entry of fs.readdirSync(output, { withFileTypes: true })) {
-    if (!entry.isDirectory() || ids.has(entry.name)) continue;
-    const snapshot = readJson<Contract>(path.join(output, entry.name, CONTRACT_FILE));
-    if (snapshot?.operations && Object.keys(snapshot.operations).length > 0) out.push(snapshot);
+    if (!entry.isDirectory()) continue;
+    const dir = path.join(output, entry.name);
+    if (dirs.has(dir)) continue;
+    const snapshot = readJson<Contract>(path.join(dir, CONTRACT_FILE));
+    if (!snapshot?.operations || Object.keys(snapshot.operations).length === 0) continue;
+    if (ids.has(snapshot.specId ?? entry.name)) continue;
+    out.push({ snapshot, dir });
   }
   return out;
 }
@@ -170,7 +180,7 @@ export async function checkChanges(
     }
     reports.push(diffContracts(snapshot, spec.contract, "snapshot"));
   }
-  for (const orphan of orphanSnapshots(root, new Set(specs.map(s => s.id)))) {
+  for (const { snapshot: orphan } of orphanSnapshots(root, specs)) {
     // The spec file is gone: everything it declared will disappear from the generated code.
     const report = diffContracts(orphan, { ...orphan, operations: {} }, "snapshot");
     report.title = `${orphan.title ?? orphan.specId} (spec file removed)`;
@@ -312,9 +322,9 @@ export function renderIndex(entries: Array<{ id: string; clientModule: string }>
   return lines.join("\n");
 }
 
-/** Bare module names pass through; relative paths are resolved from the cwd and re-relativised per file. */
+/** Bare module names pass through; relative paths (from the cwd) and absolute ones are re-relativised per file. */
 function runtimeImportFor(runtimeImport: string, fromDir: string): string {
-  if (!runtimeImport.startsWith(".")) return runtimeImport;
+  if (!runtimeImport.startsWith(".") && !path.isAbsolute(runtimeImport)) return runtimeImport;
   const rel = path.relative(fromDir, path.resolve(runtimeImport)).split(path.sep).join("/");
   return rel.startsWith(".") ? rel : `./${rel}`;
 }
@@ -395,10 +405,10 @@ export async function generate(options: GenerateOptions): Promise<GenerateResult
 
   // Specs whose file was removed: the removal has now been accepted, so record it in their
   // snapshot (it stops being reported) and leave the stale folder for the user to delete.
-  for (const orphan of orphanSnapshots(output, new Set(specs.map(s => s.id)))) {
-    const file = path.join(output, orphan.specId, CONTRACT_FILE);
+  for (const { snapshot: orphan, dir } of orphanSnapshots(output, specs)) {
+    const file = path.join(dir, CONTRACT_FILE);
     fs.writeFileSync(file, JSON.stringify({ ...orphan, operations: {}, removedAt: new Date().toISOString() }, null, 2) + "\n");
-    say(`  ${orphan.specId}: spec file removed — ${path.join(path.relative(process.cwd(), output), orphan.specId)} is no longer used and can be deleted.`);
+    say(`  ${orphan.specId}: spec file removed — ${path.relative(process.cwd(), dir) || dir} is no longer used and can be deleted.`);
   }
 
   if (entries.length) {
