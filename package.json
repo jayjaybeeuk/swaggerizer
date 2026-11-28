@@ -16,6 +16,19 @@
   "main": "dist/index.js",
   "module": "dist/index.mjs",
   "types": "dist/index.d.ts",
+  "typesVersions": {
+    "*": {
+      "msw": [
+        "./dist/msw.d.ts"
+      ],
+      "debug-menu": [
+        "./dist/debug-menu.d.ts"
+      ],
+      "config": [
+        "./dist/config.d.ts"
+      ]
+    }
+  },
   "bin": {
     "swaggerizer": "dist/cli.js"
   },
