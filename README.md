@@ -30,7 +30,7 @@ You also regenerate client code whenever the backend team updates the spec. Swag
 
 ## Install
 
-You need Node.js 22.19.0 or later (orval and @apidevtools/swagger-parser require it).
+You need Node.js 24 or later.
 
 ```bash
 npm install --save-dev swaggerizer

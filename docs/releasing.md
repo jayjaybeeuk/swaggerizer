@@ -1,10 +1,13 @@
 # Releasing
 
-Every merge to `main` runs `.github/workflows/publish.yml`, which tests on Node 22 and 24, then
+Every merge to `main` runs `.github/workflows/publish.yml`, which tests on Node 24, then
 lets [semantic-release](https://semantic-release.gitbook.io) pick the version from conventional
 commits and publish it to npm with trusted publishing (OIDC). Nothing is committed back: the version
 lives in the git tag, on npm and in the GitHub Release. `package.json` stays at
 `0.0.0-development`.
+
+The package requires Node 24. Run the release tooling from 24.10 or later: semantic-release 25
+declares `^22.14.0 || >=24.10.0`, and the workflows always take the latest 24.x.
 
 ## The npm side
 
