@@ -52,6 +52,22 @@ jobs:
           # No shared cache in the publishing job, to avoid cache poisoning.
       - run: npm ci
       - name: Semantic Release (Trusted Publishing OIDC)
-        run: npx semantic-release
+        run: |
+          set -o pipefail
+          status=0
+          npx semantic-release 2>&1 | tee "$RUNNER_TEMP/release.log" || status=$?
+          # semantic-release tags the commit in its `prepare` step, before `npm publish` runs. When
+          # the publish fails, the tag exists but no version was released, and the next run sees no
+          # commits after that tag and does nothing. Name the orphaned tag instead of leaving the
+          # bare 403 behind (issue #51).
+          version=$(sed -n 's/.*[Tt]he next release version is \([^ ]*\).*/\1/p' "$RUNNER_TEMP/release.log" | tail -1)
+          if [ -n "$version" ]; then
+            published=$(npm view "swaggerizer@$version" version 2> /dev/null || true)
+            if [ "$published" != "$version" ]; then
+              echo "::error::semantic-release created tag v$version, but npm has no such version. The tag is orphaned: fix the cause, run 'git push --delete origin v$version', then re-run this workflow."
+              exit 1
+            fi
+          fi
+          exit "$status"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
