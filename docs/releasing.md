@@ -39,12 +39,6 @@ If the configuration already allows `npm publish`, delete it and create it again
 re-verify a connection when it is saved, a connection that never completed a first publish within
 two days expires, and connections cannot always be edited in place.
 
-The equivalent from a terminal (npm 11.15+, needs your 2FA):
-
-```bash
-npm trust github swaggerizer --file publish.yml --allow-publish --yes
-```
-
 The token permission (`id-token: write`) and the npm trust must both be present. `npm` also only
 uses OIDC when no registry token is configured, which is why the release job fails fast if
 `NODE_AUTH_TOKEN` or `NPM_TOKEN` is set.

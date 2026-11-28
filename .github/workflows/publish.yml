@@ -95,24 +95,23 @@ jobs:
         with:
           node-version: 24
           # No shared cache in the publishing job, to avoid cache poisoning.
-      # No npm upgrade here: semantic-release mints the OIDC token itself and hands npm a temporary
-      # .npmrc, so v1.1.0-v1.1.9 published from the runner's npm 10 and the CLI's own OIDC path
-      # (npm 11.5.1+) is never used.
-      # npm only falls back to OIDC when it finds no token for the registry. A leftover secret would
-      # silently downgrade the release to token auth, or fail it with a confusing 403 when that
-      # token is missing, expired or read-only.
-      - name: Make sure nothing shadows the OIDC credential
-        run: |
-          if [ -n "${NODE_AUTH_TOKEN:-}" ] || [ -n "${NPM_TOKEN:-}" ]; then
-            echo "::error::NODE_AUTH_TOKEN/NPM_TOKEN is set for this job; npm would use it instead of OIDC."
-            exit 1
-          fi
+      # No npm upgrade: semantic-release mints the OIDC token itself and hands npm a temporary
+      # .npmrc, so the CLI's own trusted-publishing support (npm 11.5.1+) is never used.
       - run: npm ci
       # What the registry has right now. A 403 below is then easy to tell apart from a package that
       # does not exist yet, or one owned by a different account.
       - name: Show the published versions
         run: npm view swaggerizer version dist-tags --json || echo "swaggerizer has no published versions yet"
       - name: Semantic Release (Trusted Publishing OIDC)
-        run: npx semantic-release
+        # Checked in this step, not a separate one: env is per-step, so only here is the check
+        # looking at the environment npm actually publishes with.
+        run: |
+          # npm falls back to OIDC only when it finds no token for the registry; a leftover one
+          # replaces trusted publishing, or fails it with a confusing 403 once it has expired.
+          if [ -n "${NODE_AUTH_TOKEN:-}" ] || [ -n "${NPM_TOKEN:-}" ]; then
+            echo "::error::NODE_AUTH_TOKEN/NPM_TOKEN is set; npm would publish with it instead of OIDC."
+            exit 1
+          fi
+          npx semantic-release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
