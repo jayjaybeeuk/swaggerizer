@@ -134,20 +134,30 @@ function readBody(req: http.IncomingMessage): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
-    let tooLarge = false;
+    let settled = false;
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      chunks.length = 0;
+      reject(err);
+    };
     req.on("data", (chunk: Buffer) => {
-      if (tooLarge) return;
+      if (settled) return;
       size += chunk.length;
       if (size > MAX_BODY_BYTES) {
-        // Keep draining the request so the client can finish sending and read the 413.
-        tooLarge = true;
-        chunks.length = 0;
+        // Answer as soon as the limit is crossed. Waiting for `end` would let a stalled upload hold
+        // the connection open forever; the caller closes it after writing the 413.
+        fail(new PayloadTooLargeError());
         return;
       }
       chunks.push(chunk);
     });
-    req.on("end", () => (tooLarge ? reject(new PayloadTooLargeError()) : resolve(Buffer.concat(chunks))));
-    req.on("error", reject);
+    req.on("end", () => {
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(chunks));
+    });
+    req.on("error", fail);
   });
 }
 
@@ -843,6 +853,7 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
           const status = await proxy(req, res, options.fallback, url.pathname, url.search);
           recordRequest({ method, path: url.pathname + url.search, status, example: "fallback", source: "server", ms: Date.now() - started });
         } catch (err: any) {
+          if (err instanceof PayloadTooLargeError) throw err;
           sendJson(res, 502, { error: `Fallback to ${options.fallback} failed: ${err?.message ?? err}` });
           recordRequest({ method, path: url.pathname + url.search, status: 502, example: "fallback", source: "server", ms: Date.now() - started });
         }
@@ -854,9 +865,16 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
       sendJson(res, 404, { error: `No operation matches ${method} ${url.pathname}` });
       if (!isAdmin) recordRequest({ method, path: url.pathname + url.search, status: 404, example: "unmatched", source: "server" });
     })().catch(err => {
-      const status = err instanceof PayloadTooLargeError ? 413 : 400;
-      if (!res.headersSent) sendJson(res, status, { error: err?.message ? String(err.message) : String(err) });
-      else res.end();
+      const tooLarge = err instanceof PayloadTooLargeError;
+      if (!res.headersSent) {
+        if (tooLarge) {
+          // The client may still be sending the rest of the upload: answer, then close rather than
+          // reading a body that is already over the limit.
+          res.setHeader("Connection", "close");
+          res.once("finish", () => req.destroy());
+        }
+        sendJson(res, tooLarge ? 413 : 400, { error: err?.message ? String(err.message) : String(err) });
+      } else res.end();
     });
   }
 

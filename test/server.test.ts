@@ -2,6 +2,7 @@ import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { CONTRACT_FILE, analyseSpecFile, createSwaggerizer, type Swaggerizer } from "../src/index";
@@ -758,6 +759,46 @@ paths:
       });
       assert.equal(res.status, 413);
       assert.match(JSON.parse(res.body).error, /larger than 5 MB/);
+    } finally {
+      await sw.close();
+    }
+  });
+
+  test("an oversized body is answered and the connection closed without waiting for the rest of the upload (#29)", async () => {
+    const sw = createSwaggerizer({ silent: true, ui: false });
+    await sw.load(path.join(specs, "petstore.yaml"));
+    const server = await sw.listen(0, "127.0.0.1");
+    try {
+      const answer = await new Promise<{ status: number; body: string; closed: boolean }>((resolve, reject) => {
+        const socket = net.connect(portOf(server), "127.0.0.1");
+        let raw = "";
+        const timer = setTimeout(() => {
+          socket.destroy();
+          reject(new Error("the server never answered the stalled upload"));
+        }, 3000);
+        const settle = () => {
+          clearTimeout(timer);
+          const status = Number(raw.match(/^HTTP\/1\.1 (\d{3})/)?.[1] || 0);
+          resolve({ status, body: raw.slice(raw.indexOf("\r\n\r\n") + 4), closed: true });
+        };
+        socket.on("connect", () => {
+          const declared = 12 * 1024 * 1024;
+          socket.write(
+            "POST /swaggerizer/api/select HTTP/1.1\r\n" +
+              "Host: 127.0.0.1\r\n" +
+              "Content-Type: application/json\r\n" +
+              `Content-Length: ${declared}\r\n\r\n`
+          );
+          // Cross the 5 MB limit, then stall: the rest of the declared body never arrives.
+          socket.write("x".repeat(6 * 1024 * 1024));
+        });
+        socket.on("data", chunk => (raw += chunk.toString("latin1")));
+        socket.on("close", settle);
+        socket.on("error", () => (raw.includes("HTTP/1.1") ? settle() : reject(new Error("the connection failed before an answer"))));
+      });
+      assert.equal(answer.status, 413);
+      assert.match(JSON.parse(answer.body).error, /larger than 5 MB/);
+      assert.ok(answer.closed, "the connection is closed instead of waiting for the rest of the upload");
     } finally {
       await sw.close();
     }
