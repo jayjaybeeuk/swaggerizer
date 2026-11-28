@@ -13,7 +13,7 @@ import {
   type Contract,
   type FailOn
 } from "./contract";
-import { CONTRACT_FILE, INDEX_FILE, WRAPPER_FILE, outputDirs } from "./paths";
+import { CONTRACT_FILE, INDEX_FILE, WRAPPER_FILE, isUrl, outputDirs } from "./paths";
 import { specRequestHeaders } from "./headers";
 import { analyseSpecFile, resolveSpecInputs, specIdFor, type AnalysedSpec } from "./spec";
 import { applyOverlays, unmatchedKeys, type SpecConfig, type SwaggerizerConfig } from "./config";
@@ -114,22 +114,41 @@ export interface SpecTarget {
   config: SpecConfig;
 }
 
-/** Every spec to work on: those declared in the config plus any extra files, folders or URLs. */
+/**
+ * Every spec to work on: those declared in the config plus any extra files, folders or URLs.
+ * A command-line file whose id matches a config spec replaces that spec's file but keeps its
+ * settings (output, scenarios, headers…). Two command-line files with the same id are an error,
+ * because the id names the output folder, the generated namespace and the contract snapshot.
+ */
 export async function resolveTargets(specInputs: string | string[] | undefined, config?: SwaggerizerConfig): Promise<SpecTarget[]> {
-  const targets: SpecTarget[] = [];
-  for (const [id, spec] of Object.entries(config?.specs || {})) {
-    const input = spec.file && fs.existsSync(spec.file) ? spec.file : spec.source;
-    if (!input) throw new Error(`Spec '${id}' needs a \`file\` that exists or a \`source\` URL (run \`swaggerizer pull\`).`);
-    targets.push({ id, input, config: spec });
-  }
+  const fromCli = new Map<string, string>();
   const extra = specInputs === undefined ? [] : ([] as string[]).concat(specInputs);
   if (extra.length) {
     const files = await resolveSpecInputs(extra);
     if (files.length === 0) throw new Error(`No OpenAPI / Swagger files found in ${extra.join(", ")}.`);
+    const byId = new Map<string, string[]>();
     for (const file of files) {
       const id = specIdFor(file);
-      if (!targets.some(t => t.id === id)) targets.push({ id, input: file, config: config?.specs?.[id] || {} });
+      byId.set(id, [...(byId.get(id) || []), file]);
     }
+    const clashes = [...byId].filter(([, list]) => list.length > 1);
+    if (clashes.length) {
+      throw new Error(
+        `These specs would share an id (it names the output folder and generated code):\n` +
+          clashes.map(([id, list]) => `  ${id}: ${list.map(f => (isUrl(f) ? f : path.relative(process.cwd(), f) || f)).join(", ")}`).join("\n") +
+          "\nDeclare them in swaggerizer.config.ts under different ids, or pass them in separate runs."
+      );
+    }
+    for (const [id, [file]] of byId) fromCli.set(id, file);
+  }
+  const targets: SpecTarget[] = [];
+  for (const [id, spec] of Object.entries(config?.specs || {})) {
+    const input = fromCli.get(id) ?? (spec.file && fs.existsSync(spec.file) ? spec.file : spec.source);
+    if (!input) throw new Error(`Spec '${id}' needs a \`file\` that exists or a \`source\` URL (run \`swaggerizer pull\`).`);
+    targets.push({ id, input, config: spec });
+  }
+  for (const [id, file] of fromCli) {
+    if (!config?.specs?.[id]) targets.push({ id, input: file, config: {} });
   }
   if (targets.length === 0) throw new Error("No specs given: pass --folder or create swaggerizer.config.ts.");
   return targets;

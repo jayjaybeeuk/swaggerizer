@@ -462,6 +462,8 @@ swaggerizer pull      [ids…] [--config <file>] [-H 'Name: value'] [--verbose]
 
 `serve` is the default command, so `swaggerizer --folder ./specs` works like `ramlizer --folder`. A folder is scanned for `.yaml`, `.yml` and `.json` files that contain an `openapi` or `swagger` key. `--folder` also accepts URLs (see [Hosted specs](#hosted-specs)), and it's optional when a config file declares the specs.
 
+Each spec's id is its file name without extensions (`users.swagger.json` → `users`; for a URL, the last path segment, so springdoc's `/v3/api-docs` → `api-docs`). The id names the spec's output folder and generated code. With `generate` and `diff`, a `--folder` file whose id matches a spec in the config file replaces that spec's file but keeps the rest of its settings, so `swaggerizer diff --folder next/pets.yaml` checks a candidate `pets` spec against the snapshot in that spec's `output`. If two `--folder` files would have the same id (`a/pets.yaml` and `b/pets.yaml`, or two `/v3/api-docs` URLs), the command stops with an error. Give them different ids in the config file instead.
+
 ## Request headers
 
 Headers you can send to the mock with any request, and the headers it sends back:

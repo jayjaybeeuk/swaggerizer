@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { CONTRACT_FILE, checkChanges, findMockAggregate, generate } from "../src/index";
+import { CONTRACT_FILE, analyseSpecFile, checkChanges, findMockAggregate, generate, resolveTargets } from "../src/index";
 
 const root = path.join(__dirname, "..");
 const specs = path.join(root, "example_specs");
@@ -97,6 +97,62 @@ describe("orval generation with contract gating", () => {
     assert.match(wrapper, /"scenarios": \{\s*"get:\/pets": \{\s*"code": "500"/);
     assert.doesNotMatch(wrapper, /get:\/unrelated/);
     assert.match(wrapper, /export const fallbackHandlers = \(\) => \[\];/, "no orval mocks with --no-mock");
+  });
+});
+
+describe("spec ids from --folder and the config", () => {
+  let tmp: string;
+  const emptySpec = 'openapi: 3.0.3\ninfo: { title: Pets, version: "2.0.0" }\npaths: {}\n';
+
+  before(async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), "swaggerizer-ids-"));
+    for (const dir of ["specs", "next", "a", "b"]) await fs.mkdir(path.join(tmp, dir));
+    await fs.copyFile(path.join(specs, "petstore.yaml"), path.join(tmp, "specs", "pets.yaml"));
+    await fs.copyFile(path.join(specs, "petstore.yaml"), path.join(tmp, "a", "pets.yaml"));
+    await fs.copyFile(path.join(specs, "petstore.yaml"), path.join(tmp, "b", "pets.yaml"));
+    await fs.writeFile(path.join(tmp, "next", "pets.yaml"), emptySpec);
+  });
+
+  test("a --folder file replaces the config spec with the same id and keeps its settings", async () => {
+    const settings = { file: path.join(tmp, "specs", "pets.yaml"), output: path.join(tmp, "custom"), headers: { "X-Team": "pets" } };
+    const targets = await resolveTargets(path.join(tmp, "next", "pets.yaml"), { specs: { pets: settings } });
+    assert.equal(targets.length, 1);
+    assert.equal(targets[0].id, "pets");
+    assert.equal(targets[0].input, path.join(tmp, "next", "pets.yaml"));
+    assert.equal(targets[0].config, settings);
+  });
+
+  test("a --folder file stands in for a config spec whose file is missing", async () => {
+    const targets = await resolveTargets(path.join(tmp, "next", "pets.yaml"), { specs: { pets: { file: path.join(tmp, "missing.yaml") } } });
+    assert.deepEqual(targets.map(t => [t.id, t.input]), [["pets", path.join(tmp, "next", "pets.yaml")]]);
+  });
+
+  test("diff --folder reports the overriding file's changes, not the config's file", async () => {
+    const out = path.join(tmp, "api");
+    const config = { specs: { pets: { file: path.join(tmp, "specs", "pets.yaml") } } };
+    const baseline = await analyseSpecFile(config.specs.pets.file, "pets");
+    await fs.mkdir(path.join(out, "pets"), { recursive: true });
+    await fs.writeFile(path.join(out, "pets", CONTRACT_FILE), JSON.stringify(baseline.contract));
+    assert.equal((await checkChanges(undefined, out, config)).reports[0].changes.length, 0);
+
+    const { reports } = await checkChanges(path.join(tmp, "next", "pets.yaml"), out, config);
+    assert.equal(reports.length, 1);
+    assert.ok(reports[0].counts.breaking > 0);
+    assert.ok(reports[0].changes.some(c => c.kind === "operation-removed"));
+  });
+
+  test("two files with the same id are an error, not a silent drop", async () => {
+    await assert.rejects(
+      resolveTargets([path.join(tmp, "a", "pets.yaml"), path.join(tmp, "b", "pets.yaml")]),
+      /share an id[\s\S]*pets: .*a[\\/]pets\.yaml, .*b[\\/]pets\.yaml[\s\S]*swaggerizer\.config\.ts/
+    );
+  });
+
+  test("two URLs with the same id are an error", async () => {
+    await assert.rejects(
+      resolveTargets(["http://a.example/v3/api-docs", "http://b.example/v3/api-docs"]),
+      /api-docs: http:\/\/a\.example\/v3\/api-docs, http:\/\/b\.example\/v3\/api-docs/
+    );
   });
 });
 
