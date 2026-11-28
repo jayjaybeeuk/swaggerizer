@@ -318,7 +318,9 @@ export default defineConfig({
 });
 ```
 
-Imports in the config file are resolved with the `paths` from `tsconfig.base.json` or `tsconfig.json`, so monorepo aliases work. Set `tsconfig` in the config to use a different file. Relative paths in the config are relative to the config file.
+Imports in the config file are resolved with the `paths` from `tsconfig.base.json` or `tsconfig.json`, so monorepo aliases work. Set `tsconfig` in the config to use a different file.
+
+Relative paths in the config are relative to the config file, not the folder you run `swaggerizer` from: `file`, `output`, `mocksOutput`, `stateFile`, a `runtimeImport` that starts with `./` or `../` (a package name such as `swaggerizer/msw` is left alone), and the module paths in a spec's `orval.override` — `mutator`, `transformer`, `formData`, `formUrlEncoded`, `paramsSerializer`, `paramsFilter`, `query.queryKey` / `queryOptions` / `mutationOptions`, `zod.params`, `zod.preprocess.*` and `fetch.jsonReviver`, both directly under `override` and inside each `override.operations` / `override.tags` entry. As in orval, a bare module path such as `tools/api/request.ts` counts as a file only when it exists next to the config; otherwise it is kept as a package or tsconfig alias. Any other path-valued orval option (for example `schemas`, `operationSchemas` or `mock.path`) is passed to orval unchanged and resolved from the working directory, so give those as absolute paths. Command-line flags such as `--runtime-import` stay relative to the working directory.
 
 #### Scenario overlays
 
