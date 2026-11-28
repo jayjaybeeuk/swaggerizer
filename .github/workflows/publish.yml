@@ -64,7 +64,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      # Same npm the release job uses, so a preview cannot pass on a CLI that cannot publish.
+      # Same npm the release job uses, so the preview matches what the release will run.
       - name: Use an npm that can do trusted publishing
         run: |
           npm install --global npm@^11.5.1
@@ -100,9 +100,11 @@ jobs:
         with:
           node-version: 24
           # No shared cache in the publishing job, to avoid cache poisoning.
-      # Trusted publishing lives in the npm CLI, which needs 11.5.1 or later. Node 24's bundled npm
-      # is already newer, but installing it explicitly keeps releases independent of the runner
-      # image - and prints the version, so the next person debugging auth can rule it out at a glance.
+      # semantic-release mints the OIDC token itself and hands npm a temporary .npmrc, so a release
+      # does not depend on the CLI version (1.1.x published from Node 22's npm 10). A current npm
+      # still matters for `npm publish` / `npm dist-tag` run directly from this job, since npm
+      # documents 11.5.1 as the floor for its own OIDC path, and the printed version rules out the
+      # CLI when auth fails.
       - name: Use an npm that can do trusted publishing
         run: |
           npm install --global npm@^11.5.1
