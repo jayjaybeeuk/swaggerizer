@@ -7,11 +7,12 @@ import { diffContracts, type Contract } from "./contract";
 import {
   applySelection,
   buildOperationStates,
+  compileRoute,
   encodeBody,
   candidatePaths,
-  matchOperation,
   operationKey,
   relativeToBase,
+  routeSpecificity,
   parseScenarioHeader,
   resolveResponse,
   SCENARIO_HEADER
@@ -524,10 +525,32 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
     bufferedBody?: Buffer
   ): Promise<number> {
     const upstream = target.replace(/\/+$/, "") + relativePath + search;
+    const connectionTokens = new Set(
+      String(req.headers["connection"] || "")
+        .split(",")
+        .map(s => s.trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const skipHeaders = new Set([
+      "host",
+      "connection",
+      "keep-alive",
+      "proxy-connection",
+      "transfer-encoding",
+      "te",
+      "trailer",
+      "upgrade",
+      "expect",
+      "content-length",
+      "accept-encoding",
+      SCENARIO_HEADER,
+      VALIDATION_HEADER,
+      ...connectionTokens
+    ]);
     const headers: Record<string, string> = {};
     for (const [name, value] of Object.entries(req.headers)) {
       if (value === undefined) continue;
-      if (["host", "connection", "content-length", "accept-encoding", SCENARIO_HEADER, VALIDATION_HEADER].includes(name)) continue;
+      if (skipHeaders.has(name.toLowerCase())) continue;
       headers[name] = Array.isArray(value) ? value.join(", ") : value;
     }
     const method = (req.method || "GET").toUpperCase();
@@ -535,23 +558,44 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
     const response = await fetch(upstream, { method, headers, body: body && body.length ? new Uint8Array(body) : undefined, redirect: "manual" });
     const out = Buffer.from(await response.arrayBuffer());
     res.statusCode = response.status;
+    const responseConnectionTokens = new Set(
+      (response.headers.get("connection") || "").split(",").map(s => s.trim().toLowerCase()).filter(Boolean)
+    );
     response.headers.forEach((value, name) => {
-      if (["content-encoding", "content-length", "transfer-encoding", "connection"].includes(name)) return;
+      if (["content-encoding", "content-length", "transfer-encoding", "connection", "keep-alive", "proxy-authenticate", "proxy-connection", "te", "trailer", "upgrade", "set-cookie"].includes(name)) return;
+      if (responseConnectionTokens.has(name)) return;
       if (name.startsWith("access-control-")) return;
       res.setHeader(name, value);
     });
+    const setCookies = response.headers.getSetCookie?.() ?? [];
+    if (setCookies.length > 0) res.setHeader("set-cookie", setCookies);
     res.setHeader("X-Swaggerizer-Proxied", upstream);
     res.end(out);
     return response.status;
   }
 
+  function encodeHeaderValue(value: string): string {
+    // The `u` flag matches whole code points; a lone surrogate cannot be encoded, so it becomes U+FFFD.
+    return value.replace(/[^\t \x21-\x7e]/gu, ch => {
+      try {
+        return encodeURIComponent(ch);
+      } catch {
+        return "%EF%BF%BD";
+      }
+    });
+  }
+
   async function serveMock(req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<boolean> {
     const started = Date.now();
     const method = (req.method || "GET").toLowerCase();
-    const enabledSpecs = ordered().filter(s => s.enabled && !s.error);
-    const allBasePaths = [...new Set(enabledSpecs.flatMap(s => s.basePaths))];
-    const allAliases = Object.assign({}, ...enabledSpecs.map(s => configFor(s.id).aliases || {}));
-    const op = matchOperation(states(), method, url.pathname, allBasePaths, allAliases);
+    const allOps = states().filter(op => op.active && op.method === method).sort(routeSpecificity);
+    const op = allOps.find(candidate => {
+      const s = specs.get(candidate.specId);
+      if (!s || !s.enabled || s.error) return false;
+      const aliases = configFor(s.id).aliases || {};
+      const regex = compileRoute(candidate.route).regex;
+      return candidatePaths(url.pathname, s.basePaths, aliases).some(p => regex.test(p));
+    });
     if (!op) return false;
 
     const spec = specs.get(op.specId)!;
@@ -649,7 +693,7 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
         const contentType = outcome.contentType ?? (outcome.body !== undefined ? (typeof outcome.body === "string" ? "text/plain" : "application/json") : undefined);
         res.statusCode = outcome.status;
         for (const [name, value] of Object.entries(outcome.headers || {})) res.setHeader(name, value);
-        res.setHeader("X-Swaggerizer-Scenario", `${outcome.status}:handler`);
+        res.setHeader("X-Swaggerizer-Scenario", encodeHeaderValue(`${outcome.status}:handler`));
         const payload = outcome.status === 204 || outcome.status === 304 ? undefined : encodeBody(outcome.body, contentType);
         if (payload !== undefined && contentType) res.setHeader("Content-Type", contentType);
         res.end(payload);
@@ -680,7 +724,7 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
 
     res.statusCode = resolved.status;
     for (const [name, value] of Object.entries(resolved.headers || {})) res.setHeader(name, value);
-    res.setHeader("X-Swaggerizer-Scenario", `${resolved.code}:${resolved.variant}`);
+    res.setHeader("X-Swaggerizer-Scenario", encodeHeaderValue(`${resolved.code}:${resolved.variant}`));
     const payload = resolved.status === 204 || resolved.status === 304 || method === "head"
       ? undefined
       : encodeBody(resolved.body, resolved.contentType);

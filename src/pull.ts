@@ -9,6 +9,8 @@ import type { ChangeReport } from "./types";
 
 export interface PullOptions {
   config: SwaggerizerConfig;
+  /** Directory the config file lives in; used when a spec has no `file`. */
+  configDir?: string;
   /** Only these spec ids (default: every spec with a `source`). */
   only?: string[];
   /** Extra request headers, e.g. an Authorization header for a private catalogue. They win over the config's `headers`. */
@@ -56,7 +58,7 @@ export async function pull(options: PullOptions): Promise<PullResult> {
       });
       if (!response.ok) throw new Error(`${spec.source} answered ${response.status}`);
       const { text, ext } = normaliseSpecText(await response.text());
-      const file = path.resolve(spec.file ?? path.join("specs", `${id}.${ext}`));
+      const file = path.resolve(options.configDir ?? process.cwd(), spec.file ?? path.join("specs", `${id}.${ext}`));
       const before = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : undefined;
       if (before === text) {
         say(`${id}: unchanged`);

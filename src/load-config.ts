@@ -109,8 +109,17 @@ export async function loadConfig(file?: string, cwd = process.cwd()): Promise<{ 
   // Paths in the config are relative to the config file, not the shell.
   const dir = path.dirname(configFile);
   const rel = (p?: string) => (p && !/^https?:\/\//i.test(p) ? path.resolve(dir, p) : p);
-  for (const spec of Object.values<any>(config.specs)) {
+  for (const [id, spec] of Object.entries<any>(config.specs)) {
     spec.file = rel(spec.file);
+    if (!spec.file && spec.source) {
+      for (const ext of ["json", "yaml", "yml"]) {
+        const candidate = path.join(dir, "specs", `${id}.${ext}`);
+        if (fs.existsSync(candidate)) {
+          spec.file = candidate;
+          break;
+        }
+      }
+    }
     spec.output = rel(spec.output);
     spec.mocksOutput = rel(spec.mocksOutput);
     if (spec.orval && typeof spec.orval === "object") spec.orval = rebaseOrvalPaths(spec.orval, dir);

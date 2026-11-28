@@ -310,6 +310,19 @@ describe("pull", () => {
       assert.equal(broken.failed.length, 1);
       assert.doesNotMatch(await fs.readFile(file, "utf8"), /not json/);
       assert.deepEqual((await fs.readdir(path.dirname(file))).sort(), ["bff.json"], "no temp files left behind");
+
+      // #16: pulling a spec with no `file` saves next to the config, and loadConfig finds it.
+      served = JSON.stringify({ openapi: "3.0.0", info: { title: "Remote", version: "1" }, paths: {} });
+      const dir16 = await fs.mkdtemp(path.join(os.tmpdir(), "swaggerizer-pull-nofile-"));
+      const sub16 = path.join(dir16, "sub");
+      await fs.mkdir(sub16);
+      const cfgPath = path.join(dir16, "swaggerizer.config.json");
+      await fs.writeFile(cfgPath, JSON.stringify({ specs: { remote: { source: `http://127.0.0.1:${(server.address() as any).port}/spec` } } }));
+      const loaded16 = await loadConfig(cfgPath);
+      const pulled16 = await pull({ config: loaded16!.config, configDir: path.dirname(loaded16!.file), silent: true });
+      assert.equal(pulled16.pulled[0].file, path.join(dir16, "specs", "remote.json"));
+      const reloaded16 = await loadConfig(cfgPath);
+      assert.equal(reloaded16!.config.specs.remote.file, path.join(dir16, "specs", "remote.json"));
     } finally {
       server.close();
     }

@@ -14,6 +14,7 @@
           "in": "query",
           "required": false,
           "schema": {
+            "ref": "OrderStatus",
             "type": "string",
             "enum": [
               "pending",
@@ -32,12 +33,14 @@
           "schema": {
             "type": "array",
             "items": {
+              "ref": "Order",
               "type": "object",
               "properties": {
                 "id": {
                   "type": "string"
                 },
                 "status": {
+                  "ref": "OrderStatus",
                   "type": "string",
                   "enum": [
                     "pending",
@@ -56,9 +59,12 @@
                 "payment": {
                   "oneOf": [
                     {
+                      "ref": "CardPayment",
                       "type": "object",
                       "properties": {
-                        "type": {},
+                        "type": {
+                          "const": "card"
+                        },
                         "last4": {
                           "type": "string"
                         }
@@ -69,9 +75,12 @@
                       ]
                     },
                     {
+                      "ref": "InvoicePayment",
                       "type": "object",
                       "properties": {
-                        "type": {},
+                        "type": {
+                          "const": "invoice"
+                        },
                         "reference": {
                           "type": "string"
                         }
@@ -97,6 +106,7 @@
             "application/problem+json"
           ],
           "schema": {
+            "ref": "Problem",
             "type": "object",
             "properties": {
               "type": {
@@ -134,12 +144,14 @@
             "application/json"
           ],
           "schema": {
+            "ref": "Order",
             "type": "object",
             "properties": {
               "id": {
                 "type": "string"
               },
               "status": {
+                "ref": "OrderStatus",
                 "type": "string",
                 "enum": [
                   "pending",
@@ -158,9 +170,12 @@
               "payment": {
                 "oneOf": [
                   {
+                    "ref": "CardPayment",
                     "type": "object",
                     "properties": {
-                      "type": {},
+                      "type": {
+                        "const": "card"
+                      },
                       "last4": {
                         "type": "string"
                       }
@@ -171,9 +186,12 @@
                     ]
                   },
                   {
+                    "ref": "InvoicePayment",
                     "type": "object",
                     "properties": {
-                      "type": {},
+                      "type": {
+                        "const": "invoice"
+                      },
                       "reference": {
                         "type": "string"
                       }
@@ -198,6 +216,7 @@
             "application/problem+json"
           ],
           "schema": {
+            "ref": "Problem",
             "type": "object",
             "properties": {
               "type": {
@@ -216,5 +235,5 @@
       }
     }
   },
-  "generatedAt": "2026-11-14T17:20:07.920Z"
+  "generatedAt": "2026-11-28T08:35:25.015Z"
 }

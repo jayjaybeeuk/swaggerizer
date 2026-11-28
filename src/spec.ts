@@ -96,8 +96,12 @@ function renameSwagger2Examples(doc: any) {
 /** Quick check used when scanning folders: is this YAML/JSON file an OpenAPI or Swagger document? */
 export async function looksLikeSpec(file: string): Promise<boolean> {
   try {
-    const head = (await fs.promises.readFile(file, "utf8")).slice(0, 4096);
-    return /["']?(openapi|swagger)["']?\s*:/.test(head);
+    const content = await fs.promises.readFile(file, "utf8");
+    if (/\.json$/i.test(file)) {
+      const parsed = JSON.parse(content.replace(/^\uFEFF/, ""));
+      return Boolean(parsed && typeof parsed === "object" && (typeof parsed.openapi === "string" || typeof parsed.swagger === "string"));
+    }
+    return /^["']?(openapi|swagger)["']?\s*:/m.test(content);
   } catch {
     return false;
   }

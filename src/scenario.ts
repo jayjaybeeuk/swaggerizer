@@ -159,7 +159,16 @@ function normaliseCustom(raw: any, label: string): CustomResponse {
   }
   const headers: Record<string, string> = {};
   if (raw.headers && typeof raw.headers === "object") {
-    for (const [k, v] of Object.entries(raw.headers)) headers[k] = String(v);
+    for (const [k, v] of Object.entries(raw.headers)) {
+      if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(k)) {
+        throw new Error(`${label}: invalid header name '${k}' (must be an HTTP token).`);
+      }
+      const val = String(v);
+      if (!/^[\t \x21-\x7e\x80-\xff]*$/.test(val)) {
+        throw new Error(`${label}: invalid header value for '${k}'.`);
+      }
+      headers[k] = val;
+    }
   }
   return {
     status,

@@ -19,12 +19,16 @@ export interface ContractSchema {
   type?: string;
   format?: string;
   nullable?: boolean;
+  const?: unknown;
   enum?: unknown[];
   items?: ContractSchema;
   properties?: Record<string, ContractSchema>;
   required?: string[];
   additionalProperties?: boolean | ContractSchema;
   oneOf?: ContractSchema[];
+  /** $ref name or schema title, used to pair oneOf/anyOf variants across reorderings. */
+  ref?: string;
+  title?: string;
   /** Name of a recursive schema that was not expanded again. */
   circular?: string;
 }
@@ -65,17 +69,21 @@ function normaliseSchema(doc: Json, raw: Json, stack: string[] = [], depth = 0):
 
   let schema = raw;
   let pushed: string | undefined;
+  let ref: string | undefined;
   if (typeof raw.$ref === "string") {
     if (stack.includes(raw.$ref)) return { circular: refName(raw.$ref) ?? raw.$ref };
-    const ref: string = raw.$ref;
-    pushed = ref;
-    stack.push(ref);
+    const rawRef: string = raw.$ref;
+    ref = refName(rawRef);
+    pushed = rawRef;
+    stack.push(rawRef);
     schema = deref(doc, raw).node ?? {};
   }
 
   try {
     const next = (s: Json) => normaliseSchema(doc, s, stack, depth + 1);
     const out: ContractSchema = {};
+    if (ref) out.ref = ref;
+    if (typeof schema.title === "string") out.title = schema.title;
 
     let type: string | undefined;
     let nullable = schema.nullable === true;
@@ -87,29 +95,64 @@ function normaliseSchema(doc: Json, raw: Json, stack: string[] = [], depth = 0):
       type = schema.type;
     }
 
-    // allOf: merge into a single object shape.
+    // allOf: merge sub-schemas and sibling keywords into a single shape.
     if (Array.isArray(schema.allOf) && schema.allOf.length > 0) {
-      const merged: ContractSchema = { type: "object", properties: {}, required: [] };
-      for (const part of schema.allOf) {
-        const p = next(part);
+      const merged: ContractSchema = {};
+      if (ref) merged.ref = ref;
+      if (typeof schema.title === "string") merged.title = schema.title;
+      const properties: Record<string, ContractSchema> = {};
+      const required: string[] = [];
+      const own = next({ ...schema, allOf: undefined });
+      for (const p of [...schema.allOf.map(next), own]) {
         if (!p) continue;
-        if (p.properties) Object.assign(merged.properties!, p.properties);
-        if (p.required) merged.required!.push(...p.required);
-        if (p.type && p.type !== "object") merged.type = p.type;
+        if (p.type && (!merged.type || merged.type === "object")) merged.type = p.type;
+        if (p.format) merged.format = p.format;
         if (p.nullable) merged.nullable = true;
+        if ("const" in p) merged.const = p.const;
+        if (p.enum) merged.enum = p.enum;
+        if (p.items) merged.items = p.items;
+        if (p.oneOf) merged.oneOf = p.oneOf;
+        if (p.additionalProperties !== undefined) merged.additionalProperties = p.additionalProperties;
+        if (p.properties) Object.assign(properties, p.properties);
+        if (p.required) required.push(...p.required);
       }
-      const own = schema.properties ? next({ ...schema, allOf: undefined }) : undefined;
-      if (own?.properties) Object.assign(merged.properties!, own.properties);
-      if (own?.required) merged.required!.push(...own.required);
-      merged.required = [...new Set(merged.required)].sort();
+      if (Array.isArray(schema.required)) required.push(...schema.required);
+      if (Object.keys(properties).length > 0 || merged.additionalProperties !== undefined) {
+        if (!merged.type) merged.type = "object";
+      }
+      if (Object.keys(properties).length > 0 || merged.type === "object") merged.properties = properties;
+      if (required.length > 0) merged.required = [...new Set(required)].sort();
       if (nullable) merged.nullable = true;
       return tidy(merged);
     }
 
     const variants = schema.oneOf || schema.anyOf;
     if (Array.isArray(variants) && variants.length > 0) {
-      out.oneOf = variants.map((v: Json) => next(v) ?? {});
-      if (variants.some((v: Json) => v?.type === "null")) nullable = true;
+      const normalised = variants.map((v: Json) => next(v) ?? {});
+      const nonNull = normalised.filter(v => v.type !== "null");
+      if (nonNull.length < normalised.length) nullable = true;
+      if (nonNull.length === 1) {
+        const single = nonNull[0];
+        if (single.type && !type) type = single.type;
+        if (single.format && typeof schema.format !== "string") out.format = single.format;
+        if (single.nullable) nullable = true;
+        if ("const" in single && !("const" in schema)) out.const = single.const;
+        if (single.enum && !Array.isArray(schema.enum)) out.enum = single.enum;
+        if (single.items && !schema.items) out.items = single.items;
+        if (single.properties && !schema.properties) out.properties = single.properties;
+        if (single.required && !Array.isArray(schema.required)) out.required = single.required;
+        if (single.additionalProperties !== undefined && schema.additionalProperties === undefined) {
+          out.additionalProperties = single.additionalProperties;
+        }
+        if (single.oneOf) out.oneOf = single.oneOf;
+        if (single.ref && !out.ref) out.ref = single.ref;
+        if (single.title && !out.title) out.title = single.title;
+        if (single.circular) out.circular = single.circular;
+      } else if (nonNull.length > 0) {
+        out.oneOf = nonNull;
+      } else {
+        type = "null";
+      }
     }
 
     if (!type) {
@@ -118,8 +161,12 @@ function normaliseSchema(doc: Json, raw: Json, stack: string[] = [], depth = 0):
     }
     if (type) out.type = type;
     if (typeof schema.format === "string") out.format = schema.format;
+    if ("const" in schema) out.const = schema.const;
+    if (Array.isArray(schema.enum)) {
+      if (schema.enum.includes(null)) nullable = true;
+      out.enum = schema.enum.filter((v: unknown) => v !== null);
+    }
     if (nullable) out.nullable = true;
-    if (Array.isArray(schema.enum)) out.enum = [...schema.enum].filter(v => v !== null);
     if (type === "array" && schema.items) out.items = next(schema.items) ?? {};
     if (schema.properties && typeof schema.properties === "object") {
       out.properties = {};
@@ -244,6 +291,39 @@ function describeType(s?: ContractSchema): string {
   return s.nullable ? `${base} | null` : base;
 }
 
+function pairVariants(va: ContractSchema[], vb: ContractSchema[]): Array<[number, number]> {
+  const usedB = new Set<number>();
+  const pairedA = new Set<number>();
+  const pairs: Array<[number, number]> = [];
+
+  const matchBy = (pred: (a: ContractSchema, b: ContractSchema) => boolean) => {
+    for (let i = 0; i < va.length; i++) {
+      if (pairedA.has(i)) continue;
+      for (let j = 0; j < vb.length; j++) {
+        if (usedB.has(j)) continue;
+        if (pred(va[i], vb[j])) {
+          pairedA.add(i);
+          usedB.add(j);
+          pairs.push([i, j]);
+          break;
+        }
+      }
+    }
+  };
+
+  matchBy((a, b) => Boolean(a.ref && b.ref && a.ref === b.ref));
+  matchBy((a, b) => Boolean(a.title && b.title && a.title === b.title));
+  matchBy((a, b) => JSON.stringify(a) === JSON.stringify(b));
+  matchBy((a, b) => Boolean((a.type || "any") === (b.type || "any") && a.type !== "object"));
+
+  const remA = va.map((_, i) => i).filter(i => !pairedA.has(i));
+  const remB = vb.map((_, j) => j).filter(j => !usedB.has(j));
+  const n = Math.min(remA.length, remB.length);
+  for (let k = 0; k < n; k++) pairs.push([remA[k], remB[k]]);
+
+  return pairs;
+}
+
 function compareSchema(
   a: ContractSchema | undefined,
   b: ContractSchema | undefined,
@@ -276,6 +356,20 @@ function compareSchema(
     out.add(dir === "request" ? "breaking" : "info", kind, `Can no longer be null`, location);
   }
 
+  if ("const" in a || "const" in b) {
+    const ca = "const" in a ? JSON.stringify(a.const) : undefined;
+    const cb = "const" in b ? JSON.stringify(b.const) : undefined;
+    if (ca !== cb) {
+      if (ca === undefined) {
+        out.add(dir === "request" ? "breaking" : "info", kind, `Now restricted to constant ${cb}`, location);
+      } else if (cb === undefined) {
+        out.add(dir === "response" ? "warning" : "info", kind, `No longer restricted to constant ${ca}`, location);
+      } else {
+        out.add("breaking", kind, `Constant value changed from ${ca} to ${cb}`, location);
+      }
+    }
+  }
+
   if (a.enum || b.enum) {
     const before = new Set((a.enum || []).map(v => JSON.stringify(v)));
     const after = new Set((b.enum || []).map(v => JSON.stringify(v)));
@@ -296,18 +390,36 @@ function compareSchema(
   }
 
   if (a.oneOf || b.oneOf) {
-    const la = a.oneOf?.length ?? 0;
-    const lb = b.oneOf?.length ?? 0;
-    if (la !== lb) {
-      out.add(lb > la && dir === "response" ? "warning" : lb < la && dir === "request" ? "breaking" : "info", kind,
-        `Number of oneOf/anyOf variants changed from ${la} to ${lb}`, location);
+    const va = a.oneOf || [];
+    const vb = b.oneOf || [];
+    if (va.length !== vb.length) {
+      out.add(vb.length > va.length && dir === "response" ? "warning" : vb.length < va.length && dir === "request" ? "breaking" : "info", kind,
+        `Number of oneOf/anyOf variants changed from ${va.length} to ${vb.length}`, location);
     }
-    const n = Math.min(la, lb);
-    for (let i = 0; i < n; i++) compareSchema(a.oneOf![i], b.oneOf![i], dir, `${location}<${i}>`, out, kind);
+    for (const [ia, ib] of pairVariants(va, vb)) {
+      const label = va[ia].ref ?? va[ia].title ?? String(ia);
+      compareSchema(va[ia], vb[ib], dir, `${location}<${label}>`, out, kind);
+    }
   }
 
   if (a.type === "array" || b.type === "array") {
     compareSchema(a.items, b.items, dir, `${location}[]`, out, kind);
+  }
+
+  if (a.additionalProperties !== undefined || b.additionalProperties !== undefined) {
+    const apA = typeof a.additionalProperties === "object" ? a.additionalProperties : undefined;
+    const apB = typeof b.additionalProperties === "object" ? b.additionalProperties : undefined;
+    if (apA || apB) {
+      compareSchema(apA, apB, dir, `${location}[*]`, out, kind);
+    } else if (Boolean(a.additionalProperties ?? true) !== Boolean(b.additionalProperties ?? true)) {
+      const closed = b.additionalProperties === false;
+      out.add(
+        closed ? (dir === "request" ? "breaking" : "info") : "info",
+        kind,
+        closed ? "Additional properties are no longer allowed" : "Additional properties are now allowed",
+        location
+      );
+    }
   }
 
   if (a.properties || b.properties) {

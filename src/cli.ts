@@ -31,10 +31,14 @@ async function confirm(reports: ChangeReport[]): Promise<boolean> {
   }
 }
 
-async function configFrom(file: string | undefined) {
+async function configLoaded(file: string | undefined) {
   const loaded = await loadConfig(file);
   if (loaded && !process.env.SWAGGERIZER_QUIET) console.log(`Using ${path.relative(process.cwd(), loaded.file) || loaded.file}`);
-  return loaded?.config;
+  return loaded;
+}
+
+async function configFrom(file: string | undefined) {
+  return (await configLoaded(file))?.config;
 }
 
 function needSpecs(folder: unknown, config: SwaggerizerConfig | undefined) {
@@ -179,9 +183,16 @@ export async function run(argv = process.argv): Promise<void> {
           .option("header", headerOption)
           .option("verbose", { type: "boolean", default: false }),
       async args => {
-        const config = await configFrom(args.config);
-        if (!config) throw new Error("`pull` needs a swaggerizer.config.ts with `source` URLs.");
-        const result = await pull({ config, only: args.ids as string[] | undefined, headers: headersFrom(args.header), color: useColor, verbose: args.verbose });
+        const loaded = await configLoaded(args.config);
+        if (!loaded) throw new Error("`pull` needs a swaggerizer.config.ts with `source` URLs.");
+        const result = await pull({
+          config: loaded.config,
+          configDir: path.dirname(loaded.file),
+          only: args.ids as string[] | undefined,
+          headers: headersFrom(args.header),
+          color: useColor,
+          verbose: args.verbose
+        });
         if (result.failed.length) process.exitCode = 1;
       }
     )
