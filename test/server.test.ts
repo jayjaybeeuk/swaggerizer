@@ -546,7 +546,7 @@ describe("proxy, header encoding, and per-spec routing (#22-#25)", () => {
             responses: {
               "200": {
                 description: "ok",
-                content: { "application/json": { examples: { "Not found \u2013 v2": { value: { ok: true } } } } }
+                content: { "application/json": { examples: { "Not found \u2013 v2": { value: { ok: true } }, "Party \u{1F389}": { value: { ok: true } } } } }
               }
             }
           }
@@ -561,6 +561,9 @@ describe("proxy, header encoding, and per-spec routing (#22-#25)", () => {
       const res = await fetch(`http://127.0.0.1:${port}/things`);
       assert.equal(res.status, 200);
       assert.match(res.headers.get("x-swaggerizer-scenario") || "", /^200:Not found %E2%80%93 v2$/);
+
+      const emoji = await fetch(`http://127.0.0.1:${port}/things`, { headers: { "x-swaggerizer-scenario": "200:Party %F0%9F%8E%89" } });
+      assert.equal(emoji.status, 200);
 
       const bad = await fetch(`http://127.0.0.1:${port}/swaggerizer/api/select`, {
         method: "POST",
