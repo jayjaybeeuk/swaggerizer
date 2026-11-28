@@ -41,7 +41,7 @@ export interface GenerateOptions {
   check?: boolean;
   /** Asked when changes exceed `failOn` and `yes` is not set. Resolve true to continue. */
   confirm?: (reports: ChangeReport[]) => Promise<boolean>;
-  /** Module the generated code imports the runtime from (default "swaggerizer/msw"). A path starting with "." is resolved from the cwd. */
+  /** Module the generated code imports the runtime from (default "swaggerizer/msw"). A path starting with "." is resolved from the cwd (`loadConfig` makes a config file's relative path absolute). */
   runtimeImport?: string;
   /** Extra orval `output` options, merged over Swaggerizer's defaults. */
   orval?: Record<string, unknown>;
@@ -310,9 +310,9 @@ export function renderIndex(entries: Array<{ id: string; clientModule: string }>
   return lines.join("\n");
 }
 
-/** Bare module names pass through; relative paths are resolved from the cwd and re-relativised per file. */
+/** Bare module names pass through; relative paths (from the cwd) and absolute ones are re-relativised per file. */
 function runtimeImportFor(runtimeImport: string, fromDir: string): string {
-  if (!runtimeImport.startsWith(".")) return runtimeImport;
+  if (!runtimeImport.startsWith(".") && !path.isAbsolute(runtimeImport)) return runtimeImport;
   const rel = path.relative(fromDir, path.resolve(runtimeImport)).split(path.sep).join("/");
   return rel.startsWith(".") ? rel : `./${rel}`;
 }
