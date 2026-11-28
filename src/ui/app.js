@@ -20,6 +20,7 @@
     drafts: new Map(),
     reportOpen: new Map(),
     logSince: 0,
+    logEpoch: null,
     logEntries: [],
     logClearedAt: 0,
     freshLogIds: new Set()
@@ -752,8 +753,18 @@
   function pollLog() {
     return api("/api/log?since=" + ui.logSince).then(function (res) {
       var entries = res.entries || [];
+      // Request ids restart at 1 when the server does. The epoch names this process's log, so a
+      // restart is noticed even when the new run has already logged more requests than our cursor.
+      if (res.epoch && res.epoch !== ui.logEpoch) {
+        ui.logEpoch = res.epoch;
+        ui.logSince = 0;
+        ui.logClearedAt = 0;
+        ui.logEntries = [];
+        ui.freshLogIds.clear();
+        return pollLog();
+      }
       if (!entries.length) return;
-      // Request ids restart at 1 when the server does: start the log over rather than dropping them.
+      // Older servers send no epoch: fall back to ids that are behind the cursor.
       if (entries.some(function (e) { return e.id <= ui.logSince; })) {
         ui.logSince = 0;
         ui.logClearedAt = 0;

@@ -282,6 +282,42 @@ describe("MSW localStorage holds choices, not defaults (#33)", () => {
   });
 });
 
+describe("MSW and a path parameter that is not valid percent-encoding (#29)", () => {
+  const msw = setupServer();
+  after(() => msw.close());
+
+  test("a custom handler still answers instead of failing the handler", async () => {
+    const manifest: SwaggerizerManifest = {
+      specId: "pets",
+      basePaths: [],
+      operations: [
+        {
+          key: "get:/pets/{petId}",
+          method: "get",
+          route: "/pets/{petId}",
+          specId: "pets",
+          tags: [],
+          responses: [
+            { code: "200", status: 200, contentTypes: ["application/json"], hasBody: true, examples: [{ name: "example", value: { petId: "1" } }] }
+          ],
+          defaultCode: "200",
+          defaultExample: "example"
+        }
+      ]
+    };
+    const mocks = createSwaggerizerMocks({
+      manifests: [manifest],
+      storageKey: false,
+      handlers: { "get:/pets/{petId}": ({ params, json }) => json({ petId: params.petId }) }
+    });
+    msw.use(...mocks.handlers);
+    msw.listen({ onUnhandledRequest: "bypass" });
+    const res = await call("https://pets.test/pets/100%");
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.json, { petId: "100%" }, "the raw segment arrives as it was sent");
+  });
+});
+
 describe("MSW runtime with config features", () => {
   const msw = setupServer();
   after(() => msw.close());

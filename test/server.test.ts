@@ -768,9 +768,10 @@ paths:
     await first.load(path.join(specs, "petstore.yaml"));
     const one = await startOn(first);
     for (const id of [1, 2, 3]) await call(`${one.base}/pets/${id}`);
-    const entries = (await call(`${one.base}/swaggerizer/api/log`)).json.entries;
-    const highWater = entries[entries.length - 1].id;
+    const log = (await call(`${one.base}/swaggerizer/api/log`)).json;
+    const highWater = log.entries[log.entries.length - 1].id;
     assert.equal(highWater, 3);
+    assert.ok(log.epoch, "the log names the process that produced it");
     await first.close();
 
     const second = createSwaggerizer({ silent: true, ui: false });
@@ -782,6 +783,11 @@ paths:
       // Ids start at 1 again, so the old high-water mark is past the newest id.
       const res = await call(`${two.base}/swaggerizer/api/log?since=${highWater}`);
       assert.ok(res.json.entries.length >= 2, "new entries are still reported");
+      // The epoch lets a page notice the restart even when the new run has already logged at least
+      // as many requests as its cursor, where ids alone cannot tell the runs apart.
+      assert.notEqual(res.json.epoch, log.epoch);
+      const replay = (await call(`${two.base}/swaggerizer/api/log?since=0`)).json.entries;
+      assert.deepEqual(replay.map((entry: any) => entry.id), [1, 2], "the new run's log starts over");
     } finally {
       await second.close();
     }

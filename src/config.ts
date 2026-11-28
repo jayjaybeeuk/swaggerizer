@@ -199,7 +199,7 @@ export function applyOverlays(operations: CatalogueOperation[], overlays: Scenar
 }
 
 /** `decodeURIComponent` for one path segment: malformed input such as `100%` stays as it arrived. */
-function decodeSegment(value: string): string {
+export function decodeSegment(value: string): string {
   try {
     return decodeURIComponent(value);
   } catch {

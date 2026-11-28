@@ -26,6 +26,7 @@ import {
 import { applyAliases } from "./scenario";
 import {
   createHandlerContext,
+  decodeSegment,
   isHandlerResult,
   lookupByOperation,
   type CustomHandlers,
@@ -377,7 +378,8 @@ export function createSwaggerizerMocks(options: SwaggerizerMswOptions = {}): Swa
           const params: Record<string, string> = {};
           for (const [, name] of op.route.matchAll(/\{([^}]+)\}/g)) {
             const value = mswParams[name.replace(/[^A-Za-z0-9_]/g, "_")];
-            if (value !== undefined) params[name] = decodeURIComponent(String(Array.isArray(value) ? value[0] : value));
+            // Tolerate malformed encoding (`/pets/100%`) instead of failing the whole handler.
+            if (value !== undefined) params[name] = decodeSegment(String(Array.isArray(value) ? value[0] : value));
           }
           const headers: Record<string, string> = {};
           request.headers.forEach((value, key) => (headers[key] = value));

@@ -198,6 +198,11 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
   const previousReports = new Map<string, ChangeReport>();
   let snapshotReports: ChangeReport[] = [];
   let requestSeq = 0;
+  /**
+   * Identifies this process's request log. Ids restart at 1 with the process, so a page that keeps
+   * polling compares this to notice a restart however many requests the new run has logged.
+   */
+  const logEpoch = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   let lastReload: string | undefined;
   let reloadChain: Promise<unknown> = Promise.resolve();
   const watchers: fs.FSWatcher[] = [];
@@ -790,6 +795,7 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
     setSpecEnabled,
     reload,
     getRequestLog,
+    logEpoch,
     recordRequest,
     getSpecDocument: id => specs.get(id)?.doc,
     getValidation: validationInfo
