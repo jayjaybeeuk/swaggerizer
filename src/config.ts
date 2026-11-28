@@ -86,7 +86,7 @@ export interface SwaggerizerConfig {
   endpoint?: string;
   /** Default latency for every operation, in ms. */
   delay?: number;
-  /** Request headers for every spec URL (a spec's own `headers` win). */
+  /** Request headers for every spec URL (a spec's own `headers` win, and `-H` on the command line wins over both). */
   headers?: Record<string, string>;
   /** Requests that match no operation are proxied here (e.g. a legacy mock server during migration). */
   fallback?: string;

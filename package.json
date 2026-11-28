@@ -16,6 +16,19 @@
   "main": "dist/index.js",
   "module": "dist/index.mjs",
   "types": "dist/index.d.ts",
+  "typesVersions": {
+    "*": {
+      "msw": [
+        "./dist/msw.d.ts"
+      ],
+      "debug-menu": [
+        "./dist/debug-menu.d.ts"
+      ],
+      "config": [
+        "./dist/config.d.ts"
+      ]
+    }
+  },
   "bin": {
     "swaggerizer": "dist/cli.js"
   },
@@ -59,7 +72,7 @@
   "author": "James Bolton <james@james-bolton.com>",
   "license": "MIT",
   "engines": {
-    "node": ">=20"
+    "node": ">=22.19.0"
   },
   "repository": {
     "type": "git",
@@ -79,7 +92,7 @@
     "yargs": "^18.2.0"
   },
   "peerDependencies": {
-    "msw": "^2.0.0 || ^3.0.0"
+    "msw": "^2.2.0 || ^3.0.0"
   },
   "peerDependenciesMeta": {
     "msw": {
