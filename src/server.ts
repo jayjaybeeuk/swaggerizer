@@ -869,9 +869,10 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
       if (!res.headersSent) {
         if (tooLarge) {
           // The client may still be sending the rest of the upload: answer, then close rather than
-          // reading a body that is already over the limit.
+          // reading a body that is already over the limit. `finish` means the 413 has reached the
+          // socket, so ending here flushes it and sends a FIN instead of truncating it mid-write.
           res.setHeader("Connection", "close");
-          res.once("finish", () => req.destroy());
+          res.once("finish", () => req.socket?.end());
         }
         sendJson(res, tooLarge ? 413 : 400, { error: err?.message ? String(err.message) : String(err) });
       } else res.end();

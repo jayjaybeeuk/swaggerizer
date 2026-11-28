@@ -769,36 +769,48 @@ paths:
     await sw.load(path.join(specs, "petstore.yaml"));
     const server = await sw.listen(0, "127.0.0.1");
     try {
-      const answer = await new Promise<{ status: number; body: string; closed: boolean }>((resolve, reject) => {
-        const socket = net.connect(portOf(server), "127.0.0.1");
-        let raw = "";
-        const timer = setTimeout(() => {
-          socket.destroy();
-          reject(new Error("the server never answered the stalled upload"));
-        }, 3000);
-        const settle = () => {
-          clearTimeout(timer);
-          const status = Number(raw.match(/^HTTP\/1\.1 (\d{3})/)?.[1] || 0);
-          resolve({ status, body: raw.slice(raw.indexOf("\r\n\r\n") + 4), closed: true });
-        };
-        socket.on("connect", () => {
+      const answer = await new Promise<{ status: number; body: string; ended: boolean; closed: boolean; sent: number; declared: number }>(
+        (resolve, reject) => {
+          const socket = net.connect(portOf(server), "127.0.0.1");
           const declared = 12 * 1024 * 1024;
-          socket.write(
-            "POST /swaggerizer/api/select HTTP/1.1\r\n" +
-              "Host: 127.0.0.1\r\n" +
-              "Content-Type: application/json\r\n" +
-              `Content-Length: ${declared}\r\n\r\n`
-          );
-          // Cross the 5 MB limit, then stall: the rest of the declared body never arrives.
-          socket.write("x".repeat(6 * 1024 * 1024));
-        });
-        socket.on("data", chunk => (raw += chunk.toString("latin1")));
-        socket.on("close", settle);
-        socket.on("error", () => (raw.includes("HTTP/1.1") ? settle() : reject(new Error("the connection failed before an answer"))));
-      });
-      assert.equal(answer.status, 413);
-      assert.match(JSON.parse(answer.body).error, /larger than 5 MB/);
-      assert.ok(answer.closed, "the connection is closed instead of waiting for the rest of the upload");
+          let raw = "";
+          let sent = 0;
+          let ended = false;
+          let settled = false;
+          const timer = setTimeout(() => {
+            socket.destroy();
+            if (!settled) reject(new Error("the server never answered the stalled upload"));
+          }, 3000);
+          const settle = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            const status = Number(raw.match(/^HTTP\/1\.1 (\d{3})/)?.[1] || 0);
+            resolve({ status, body: raw.slice(raw.indexOf("\r\n\r\n") + 4), ended, closed: true, sent, declared });
+          };
+          socket.on("connect", () => {
+            socket.write(
+              "POST /swaggerizer/api/select HTTP/1.1\r\n" +
+                "Host: 127.0.0.1\r\n" +
+                "Content-Type: application/json\r\n" +
+                `Content-Length: ${declared}\r\n\r\n`
+            );
+            // Cross the 5 MB limit, then stall: the rest of the declared body never arrives.
+            const partial = "x".repeat(6 * 1024 * 1024);
+            socket.write(partial);
+            sent = Buffer.byteLength(partial);
+          });
+          socket.on("data", chunk => (raw += chunk.toString("latin1")));
+          // The server's own FIN, rather than us hanging up or the guard timer firing.
+          socket.on("end", () => (ended = true));
+          socket.on("close", settle);
+          socket.on("error", () => (raw.includes("HTTP/1.1") ? settle() : reject(new Error("the connection failed before an answer"))));
+        }
+      );
+      assert.ok(answer.sent < answer.declared, "the client never finished sending the body");
+      assert.equal(answer.status, 413, "the 413 arrived before the rest of the upload");
+      assert.match(JSON.parse(answer.body).error, /larger than 5 MB/, "the whole body arrived, untruncated");
+      assert.equal(answer.ended, true, "the server closed the connection instead of waiting for the rest of the upload");
     } finally {
       await sw.close();
     }
