@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { CONTRACT_FILE, checkChanges, findMockAggregate, generate } from "../src/index";
+import { CONTRACT_FILE, analyseSpecFile, checkChanges, findMockAggregate, generate, resolveTargets } from "../src/index";
 
 const root = path.join(__dirname, "..");
 const specs = path.join(root, "example_specs");
@@ -116,5 +116,149 @@ describe("orval generation with contract gating", () => {
     assert.match(wrapper, /"scenarios": \{\s*"get:\/pets": \{\s*"code": "500"/);
     assert.doesNotMatch(wrapper, /get:\/unrelated/);
     assert.match(wrapper, /export const fallbackHandlers = \(\) => \[\];/, "no orval mocks with --no-mock");
+  });
+});
+
+describe("orval failures", () => {
+  test("a spec orval cannot generate fails without advancing its snapshot, wrapper or the index", async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "swaggerizer-gen-fail-"));
+    const out = path.join(tmp, "api");
+    const petstore = path.join(tmp, "petstore.yaml");
+    const orders = path.join(tmp, "orders.yaml");
+    await fs.copyFile(path.join(specs, "petstore.yaml"), petstore);
+    await fs.copyFile(path.join(specs, "orders.yaml"), orders);
+
+    const first = await generate({ config: { specs: { petstore: { file: petstore } } }, output: out, silent: true });
+    assert.deepEqual(first.failed, []);
+    const snapshotFile = path.join(out, "petstore", CONTRACT_FILE);
+    const wrapperFile = path.join(out, "petstore", "swaggerizer.ts");
+    const indexFile = path.join(out, "index.ts");
+    const [snapshot, wrapper, index] = await Promise.all([snapshotFile, wrapperFile, indexFile].map(f => fs.readFile(f, "utf8")));
+
+    // The spec changes and orval is pointed at a mutator that doesn't exist: orval logs the
+    // error and resolves, so this must be caught rather than reported as "Done".
+    await fs.copyFile(path.join(next, "petstore.yaml"), petstore);
+    const mutator = { path: path.join(tmp, "does-not-exist.ts"), name: "request" };
+    const result = await generate({
+      config: { specs: { petstore: { file: petstore, orval: { override: { mutator } } }, orders: { file: orders } } },
+      output: out,
+      silent: true,
+      yes: true
+    });
+
+    assert.equal(result.skipped, false);
+    assert.deepEqual(result.failed.map(f => f.id), ["petstore"]);
+    assert.match(result.failed[0].error, /does-not-exist\.ts/);
+    assert.deepEqual(result.generated, ["orders"], "the other specs still generate");
+    assert.ok(existsSync(path.join(out, "orders", "orders.ts")));
+    assert.equal(await fs.readFile(snapshotFile, "utf8"), snapshot, "snapshot not advanced");
+    assert.equal(await fs.readFile(wrapperFile, "utf8"), wrapper, "wrapper not rewritten");
+    assert.equal(await fs.readFile(indexFile, "utf8"), index, "index not rewritten");
+    const { reports } = await checkChanges(petstore, out);
+    assert.ok(reports.find(r => r.specId === "petstore")!.counts.breaking > 0, "the change is still reported by diff");
+  });
+});
+
+describe("spec ids from --folder and the config", () => {
+  let tmp: string;
+  const emptySpec = 'openapi: 3.0.3\ninfo: { title: Pets, version: "2.0.0" }\npaths: {}\n';
+
+  before(async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), "swaggerizer-ids-"));
+    for (const dir of ["specs", "next", "a", "b"]) await fs.mkdir(path.join(tmp, dir));
+    await fs.copyFile(path.join(specs, "petstore.yaml"), path.join(tmp, "specs", "pets.yaml"));
+    await fs.copyFile(path.join(specs, "petstore.yaml"), path.join(tmp, "a", "pets.yaml"));
+    await fs.copyFile(path.join(specs, "petstore.yaml"), path.join(tmp, "b", "pets.yaml"));
+    await fs.writeFile(path.join(tmp, "next", "pets.yaml"), emptySpec);
+  });
+
+  test("a --folder file replaces the config spec with the same id and keeps its settings", async () => {
+    const settings = { file: path.join(tmp, "specs", "pets.yaml"), output: path.join(tmp, "custom"), headers: { "X-Team": "pets" } };
+    const targets = await resolveTargets(path.join(tmp, "next", "pets.yaml"), { specs: { pets: settings } });
+    assert.equal(targets.length, 1);
+    assert.equal(targets[0].id, "pets");
+    assert.equal(targets[0].input, path.join(tmp, "next", "pets.yaml"));
+    assert.equal(targets[0].config, settings);
+  });
+
+  test("a --folder file stands in for a config spec whose file is missing", async () => {
+    const targets = await resolveTargets(path.join(tmp, "next", "pets.yaml"), { specs: { pets: { file: path.join(tmp, "missing.yaml") } } });
+    assert.deepEqual(targets.map(t => [t.id, t.input]), [["pets", path.join(tmp, "next", "pets.yaml")]]);
+  });
+
+  test("diff --folder reports the overriding file's changes, not the config's file", async () => {
+    const out = path.join(tmp, "api");
+    const config = { specs: { pets: { file: path.join(tmp, "specs", "pets.yaml") } } };
+    const baseline = await analyseSpecFile(config.specs.pets.file, "pets");
+    await fs.mkdir(path.join(out, "pets"), { recursive: true });
+    await fs.writeFile(path.join(out, "pets", CONTRACT_FILE), JSON.stringify(baseline.contract));
+    assert.equal((await checkChanges(undefined, out, config)).reports[0].changes.length, 0);
+
+    const { reports } = await checkChanges(path.join(tmp, "next", "pets.yaml"), out, config);
+    assert.equal(reports.length, 1);
+    assert.ok(reports[0].counts.breaking > 0);
+    assert.ok(reports[0].changes.some(c => c.kind === "operation-removed"));
+  });
+
+  test("two files with the same id are an error, not a silent drop", async () => {
+    await assert.rejects(
+      resolveTargets([path.join(tmp, "a", "pets.yaml"), path.join(tmp, "b", "pets.yaml")]),
+      /share an id[\s\S]*pets: .*a[\\/]pets\.yaml, .*b[\\/]pets\.yaml[\s\S]*swaggerizer\.config\.ts/
+    );
+  });
+
+  test("two URLs with the same id are an error", async () => {
+    await assert.rejects(
+      resolveTargets(["http://a.example/v3/api-docs", "http://b.example/v3/api-docs"]),
+      /api-docs: http:\/\/a\.example\/v3\/api-docs, http:\/\/b\.example\/v3\/api-docs/
+    );
+  });
+});
+
+describe("per-spec output nested inside the root output (#11)", () => {
+  test("is matched to its snapshot by specId, not reported as a removed spec", async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "swaggerizer-nested-"));
+    const out = path.join(tmp, "api");
+    const pets = path.join(out, "pets");
+    const config = { output: out, specs: { petstore: { file: path.join(specs, "petstore.yaml"), output: pets } } };
+
+    const first = await generate({ config, silent: true, yes: true });
+    assert.deepEqual(first.generated, ["petstore"]);
+    assert.ok(existsSync(path.join(pets, CONTRACT_FILE)));
+    assert.equal(existsSync(path.join(out, "petstore")), false, "nothing written under the spec id");
+
+    const { reports } = await checkChanges(undefined, undefined, config);
+    assert.deepEqual(reports.map(r => r.specId), ["petstore"]);
+    assert.equal(reports[0].changes.length, 0);
+    assert.doesNotMatch(reports[0].title ?? "", /spec file removed/);
+
+    const again = await generate({ config, silent: true });
+    assert.equal(again.skipped, false);
+    assert.equal(again.blocked, false);
+  });
+
+  test("a real orphan in a renamed folder is marked removed in its own folder", async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "swaggerizer-nested-"));
+    const out = path.join(tmp, "api");
+    const both = {
+      output: out,
+      specs: {
+        petstore: { file: path.join(specs, "petstore.yaml"), output: path.join(out, "pets") },
+        orders: { file: path.join(specs, "orders.yaml"), output: path.join(out, "shop") }
+      }
+    };
+    await generate({ config: both, silent: true, yes: true });
+
+    const petsOnly = { output: out, specs: { petstore: both.specs.petstore } };
+    const { reports } = await checkChanges(undefined, undefined, petsOnly);
+    const orders = reports.find(r => r.specId === "orders")!;
+    assert.match(orders.title!, /spec file removed/);
+
+    await generate({ config: petsOnly, silent: true, yes: true });
+    const snapshot = JSON.parse(await fs.readFile(path.join(out, "shop", CONTRACT_FILE), "utf8"));
+    assert.deepEqual(snapshot.operations, {});
+    assert.ok(snapshot.removedAt);
+    assert.equal(existsSync(path.join(out, "orders")), false);
+    assert.equal((await checkChanges(undefined, undefined, petsOnly)).reports.some(r => r.specId === "orders"), false);
   });
 });
