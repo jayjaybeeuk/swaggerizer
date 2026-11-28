@@ -64,11 +64,6 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      # Same npm the release job uses, so the preview matches what the release will run.
-      - name: Use an npm that can do trusted publishing
-        run: |
-          npm install --global npm@^11.5.1
-          npm --version
       - run: npm ci
       - name: Preview the release this pull request would produce
         run: npx semantic-release --dry-run --plugins @semantic-release/commit-analyzer,@semantic-release/release-notes-generator
@@ -100,15 +95,9 @@ jobs:
         with:
           node-version: 24
           # No shared cache in the publishing job, to avoid cache poisoning.
-      # semantic-release mints the OIDC token itself and hands npm a temporary .npmrc, so a release
-      # does not depend on the CLI version (1.1.x published from Node 22's npm 10). A current npm
-      # still matters for `npm publish` / `npm dist-tag` run directly from this job, since npm
-      # documents 11.5.1 as the floor for its own OIDC path, and the printed version rules out the
-      # CLI when auth fails.
-      - name: Use an npm that can do trusted publishing
-        run: |
-          npm install --global npm@^11.5.1
-          npm --version
+      # No npm upgrade here: semantic-release mints the OIDC token itself and hands npm a temporary
+      # .npmrc, so v1.1.0-v1.1.9 published from the runner's npm 10 and the CLI's own OIDC path
+      # (npm 11.5.1+) is never used.
       # npm only falls back to OIDC when it finds no token for the registry. A leftover secret would
       # silently downgrade the release to token auth, or fail it with a confusing 403 when that
       # token is missing, expired or read-only.
