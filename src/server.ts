@@ -558,8 +558,12 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
     const response = await fetch(upstream, { method, headers, body: body && body.length ? new Uint8Array(body) : undefined, redirect: "manual" });
     const out = Buffer.from(await response.arrayBuffer());
     res.statusCode = response.status;
+    const responseConnectionTokens = new Set(
+      (response.headers.get("connection") || "").split(",").map(s => s.trim().toLowerCase()).filter(Boolean)
+    );
     response.headers.forEach((value, name) => {
-      if (["content-encoding", "content-length", "transfer-encoding", "connection", "set-cookie"].includes(name)) return;
+      if (["content-encoding", "content-length", "transfer-encoding", "connection", "keep-alive", "proxy-authenticate", "proxy-connection", "te", "trailer", "upgrade", "set-cookie"].includes(name)) return;
+      if (responseConnectionTokens.has(name)) return;
       if (name.startsWith("access-control-")) return;
       res.setHeader(name, value);
     });
@@ -571,7 +575,14 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
   }
 
   function encodeHeaderValue(value: string): string {
-    return value.replace(/[^\t \x21-\x7e]/g, ch => encodeURIComponent(ch));
+    // The `u` flag matches whole code points; a lone surrogate cannot be encoded, so it becomes U+FFFD.
+    return value.replace(/[^\t \x21-\x7e]/gu, ch => {
+      try {
+        return encodeURIComponent(ch);
+      } catch {
+        return "%EF%BF%BD";
+      }
+    });
   }
 
   async function serveMock(req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<boolean> {
