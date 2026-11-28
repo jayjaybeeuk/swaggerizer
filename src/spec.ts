@@ -5,6 +5,7 @@ import SwaggerParser from "@apidevtools/swagger-parser";
 import { basePathsOf, buildCatalogue, serverUrlOf } from "./catalogue";
 import { buildContract, type Contract } from "./contract";
 import { isUrl } from "./paths";
+import { mergeHeaders } from "./headers";
 import type { CatalogueOperation } from "./types";
 
 export const SPEC_FILE_PATTERN = /\.(ya?ml|json)$/i;
@@ -49,7 +50,7 @@ function specUrlResolver(root: string, options: LoadSpecOptions) {
       let response: Response;
       try {
         response = await fetch(url, {
-          headers: { Accept: "application/json, application/yaml;q=0.9, */*;q=0.5", ...(options.headers || {}) },
+          headers: mergeHeaders({ Accept: "application/json, application/yaml;q=0.9, */*;q=0.5" }, options.headers),
           signal: AbortSignal.timeout(options.timeout ?? 30000)
         });
       } catch (err: any) {

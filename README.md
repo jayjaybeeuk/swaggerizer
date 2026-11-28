@@ -30,13 +30,13 @@ You also regenerate client code whenever the backend team updates the spec. Swag
 
 ## Install
 
-You need Node.js 20 or later.
+You need Node.js 22.19.0 or later (orval and @apidevtools/swagger-parser require it).
 
 ```bash
 npm install --save-dev swaggerizer
 ```
 
-That's enough for the mock server (`serve`), `diff` and `pull`. If you'll use `generate`, also add [MSW](https://mswjs.io) and [faker](https://fakerjs.dev), because the code it writes imports them:
+That's enough for the mock server (`serve`), `diff` and `pull`. If you'll use `generate`, also add [MSW](https://mswjs.io) (2.2.0 or later) and [faker](https://fakerjs.dev), because the code it writes imports them:
 
 ```bash
 npm install --save-dev msw @faker-js/faker
@@ -318,7 +318,9 @@ export default defineConfig({
 });
 ```
 
-Imports in the config file are resolved with the `paths` from `tsconfig.base.json` or `tsconfig.json`, so monorepo aliases work. Set `tsconfig` in the config to use a different file. Relative paths in the config are relative to the config file.
+Imports in the config file are resolved with the `paths` from `tsconfig.base.json` or `tsconfig.json`, so monorepo aliases work. Set `tsconfig` in the config to use a different file.
+
+Relative paths in the config are relative to the config file, not the folder you run `swaggerizer` from: `file`, `output`, `mocksOutput`, `stateFile`, a `runtimeImport` that starts with `./` or `../` (a package name such as `swaggerizer/msw` is left alone), and the module paths in a spec's `orval.override` — `mutator`, `transformer`, `formData`, `formUrlEncoded`, `paramsSerializer`, `paramsFilter`, `query.queryKey` / `queryOptions` / `mutationOptions`, `zod.params`, `zod.preprocess.*` and `fetch.jsonReviver`, both directly under `override` and inside each `override.operations` / `override.tags` entry. As in orval, a bare module path such as `tools/api/request.ts` counts as a file only when it exists next to the config; otherwise it is kept as a package or tsconfig alias. Any other path-valued orval option (for example `schemas`, `operationSchemas` or `mock.path`) is passed to orval unchanged and resolved from the working directory, so give those as absolute paths. Command-line flags such as `--runtime-import` stay relative to the working directory.
 
 #### Scenario overlays
 
@@ -354,7 +356,7 @@ specs: {
 }
 ```
 
-- On the command line, `-H 'Name: value'` adds a header to every spec URL (`serve`, `generate`, `diff` and `pull`).
+- On the command line, `-H 'Name: value'` adds a header to every spec URL (`serve`, `generate`, `diff` and `pull`). When the same header is set in more than one place, `-H` wins over a spec's own `headers`, which win over the top-level `headers`. Header names are case-insensitive, so `-H 'authorization: …'` replaces a configured `Authorization`.
 - `generate` hands orval the copy Swaggerizer fetched, so orval never downloads the spec itself.
 - For safety, a `$ref` that points to a *different* host on your network (`localhost`, private addresses) is still refused. Bundle such specs first, or pull them into a file.
 - Keep tokens in environment variables, not in the config file.
@@ -461,6 +463,8 @@ swaggerizer pull      [ids…] [--config <file>] [-H 'Name: value'] [--verbose]
 ```
 
 `serve` is the default command, so `swaggerizer --folder ./specs` works like `ramlizer --folder`. A folder is scanned for `.yaml`, `.yml` and `.json` files that contain an `openapi` or `swagger` key. `--folder` also accepts URLs (see [Hosted specs](#hosted-specs)), and it's optional when a config file declares the specs.
+
+Each spec's id is its file name without extensions (`users.swagger.json` → `users`; for a URL, the last path segment, so springdoc's `/v3/api-docs` → `api-docs`). The id names the spec's output folder and generated code. With `generate` and `diff`, a `--folder` file whose id matches a spec in the config file replaces that spec's file but keeps the rest of its settings, so `swaggerizer diff --folder next/pets.yaml` checks a candidate `pets` spec against the snapshot in that spec's `output`. If two `--folder` files would have the same id (`a/pets.yaml` and `b/pets.yaml`, or two `/v3/api-docs` URLs), the command stops with an error. Give them different ids in the config file instead.
 
 ## Request headers
 
