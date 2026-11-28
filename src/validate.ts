@@ -9,7 +9,7 @@
  * internal `#/...` refs pointed at the registered document. That keeps recursive schemas valid.
  */
 import Ajv from "ajv";
-import Ajv2020 from "ajv/dist/2020";
+import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import { decodePointerSegment, deref } from "./schema";
 import type { CatalogueOperation, ValidationIssue, ValidationMode, ValidationSummary } from "./types";
