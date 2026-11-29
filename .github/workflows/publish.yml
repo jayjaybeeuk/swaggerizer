@@ -66,7 +66,15 @@ jobs:
           node-version: 24
       - run: npm ci
       - name: Preview the release this pull request would produce
-        run: npx semantic-release --dry-run --plugins @semantic-release/commit-analyzer,@semantic-release/release-notes-generator
+        # A zero exit is not proof it analysed anything: when its push probe fails, semantic-release
+        # reports the branch as behind main and exits 0 without a version.
+        run: |
+          set -eo pipefail
+          npx semantic-release --dry-run --plugins @semantic-release/commit-analyzer,@semantic-release/release-notes-generator | tee "$RUNNER_TEMP/preview.log"
+          if ! grep -qE "next release version is|no relevant changes" "$RUNNER_TEMP/preview.log"; then
+            echo "::error::semantic-release reported no version and no 'no relevant changes'; the dry run checked nothing."
+            exit 1
+          fi
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # semantic-release stops immediately on pull_request events ("a new version won't be
