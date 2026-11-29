@@ -1,6 +1,6 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 
 // Guards against the declared support ranges in package.json drifting below
@@ -113,6 +113,66 @@ describe("package.json typesVersions", () => {
       const mapped: unknown = pkg.typesVersions?.["*"]?.[subpath];
       assert.ok(Array.isArray(mapped) && mapped.length > 0, `typesVersions["*"]["${subpath}"] is missing`);
       assert.equal(normalise(mapped[0] as string), normalise(value.types));
+    });
+  }
+});
+
+// The workflows pin Node a second and third time (the CI matrix and the release job). They had
+// drifted low once - engines.node said >=22.19.0 while releases ran on 24 - so a release could
+// publish from a runtime the package never claimed to support, and nothing failed.
+const workflowsDir = path.join(root, ".github", "workflows");
+
+/** Literal `node-version:` values in a workflow: scalars, flow lists and block lists. */
+function nodeVersionsIn(text: string): string[] {
+  const found: string[] = [];
+  const lines = text.split("\n");
+  const strip = (v: string) => v.trim().replace(/\s+#.*$/, "").replace(/^["']|["']$/g, "");
+
+  for (let i = 0; i < lines.length; i++) {
+    const match = /^\s*(?:-\s+)?node-version:\s*(.*)$/.exec(lines[i]);
+    if (!match) continue;
+    const inline = strip(match[1]);
+    if (inline === "") {
+      // A block list: `node-version:` followed by `- ...` lines.
+      for (let j = i + 1; j < lines.length && /^\s*-\s/.test(lines[j]); j++) {
+        found.push(strip(lines[j].replace(/^\s*-\s*/, "")));
+      }
+    } else if (inline.startsWith("[")) {
+      for (const value of inline.replace(/^\[|\]$/g, "").split(",")) found.push(strip(value));
+    } else {
+      found.push(inline);
+    }
+  }
+  return found;
+}
+
+describe("GitHub workflow Node versions", () => {
+  const floor = rangeFloor(pkg.engines.node);
+  const files = readdirSync(workflowsDir).filter((file) => /\.ya?ml$/.test(file));
+
+  test("finds the workflow files", () => {
+    assert.ok(files.length > 0, `no workflows found in ${workflowsDir}`);
+  });
+
+  for (const file of files) {
+    // `${{ matrix.node-version }}` is not a version; the matrix entry it points at is checked.
+    const versions = nodeVersionsIn(readFileSync(path.join(workflowsDir, file), "utf8")).filter(
+      (value) => !value.includes("${{")
+    );
+    if (versions.length === 0) continue;
+
+    test(`${file} runs Node ${floor[0]}.x, like engines.node`, () => {
+      const unresolvable = versions.filter((value) => !/^\d/.test(value));
+      assert.deepEqual(unresolvable, [], `${file} needs a literal node-version, not ${unresolvable.join(", ")}`);
+      const wrong = versions.filter((value) => {
+        const parsed = parseVersion(value); // 24.x and 24 both parse to 24.0.0
+        return parsed[0] !== floor[0] || compare(parsed, floor) < 0;
+      });
+      assert.deepEqual(
+        wrong,
+        [],
+        `${file} uses Node ${wrong.join(", ")} but engines.node is "${pkg.engines.node}" (floor ${format(floor)})`
+      );
     });
   }
 });
