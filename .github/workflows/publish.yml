@@ -123,3 +123,23 @@ jobs:
           npx semantic-release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # semantic-release tags in `prepare`, before it publishes, so a failed publish leaves a tag for
+      # a version that is not on npm - and the next run then sees no commits after that tag and
+      # releases nothing. Check the registry rather than trusting the exit code.
+      - name: Confirm the tag is on npm
+        run: |
+          tag="$(git tag --points-at HEAD --list 'v*' | sort -V | tail -n 1)"
+          if [ -z "$tag" ]; then
+            echo "No tag on $(git rev-parse --short HEAD): semantic-release released nothing, nothing to verify."
+            exit 0
+          fi
+          version="${tag#v}"
+          for attempt in 1 2 3 4 5; do
+            if npm view "swaggerizer@${version}" version >/dev/null 2>&1; then
+              echo "swaggerizer@${version} is on npm (${tag})."
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::${tag} was created but swaggerizer@${version} is not on npm. The tag is ahead of the registry, so delete it before the next release - see docs/releasing.md."
+          exit 1
