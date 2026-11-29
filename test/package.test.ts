@@ -125,7 +125,7 @@ const workflowsDir = path.join(root, ".github", "workflows");
 /** Literal `node-version:` values in a workflow: scalars, flow lists and block lists. */
 function nodeVersionsIn(text: string): string[] {
   const found: string[] = [];
-  const lines = text.split("\n");
+  const lines = text.split(/\r?\n/);
   const strip = (v: string) => v.trim().replace(/\s+#.*$/, "").replace(/^["']|["']$/g, "");
 
   for (let i = 0; i < lines.length; i++) {
@@ -149,6 +149,7 @@ function nodeVersionsIn(text: string): string[] {
 describe("GitHub workflow Node versions", () => {
   const floor = rangeFloor(pkg.engines.node);
   const files = readdirSync(workflowsDir).filter((file) => /\.ya?ml$/.test(file));
+  let checked = 0;
 
   test("finds the workflow files", () => {
     assert.ok(files.length > 0, `no workflows found in ${workflowsDir}`);
@@ -160,6 +161,7 @@ describe("GitHub workflow Node versions", () => {
       (value) => !value.includes("${{")
     );
     if (versions.length === 0) continue;
+    checked++;
 
     test(`${file} runs Node ${floor[0]}.x, like engines.node`, () => {
       const unresolvable = versions.filter((value) => !/^\d/.test(value));
@@ -175,4 +177,8 @@ describe("GitHub workflow Node versions", () => {
       );
     });
   }
+
+  test("checked at least one workflow node-version", () => {
+    assert.ok(checked > 0, `no literal node-version entries found in ${workflowsDir}`);
+  });
 });

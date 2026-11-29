@@ -70,6 +70,14 @@ jobs:
         # reports the branch as behind main and exits 0 without a version.
         run: |
           set -eo pipefail
+          # semantic-release stops immediately on pull_request events ("a new version won't be
+          # published"), before it verifies or analyses anything. Present the merge commit as what
+          # it becomes once merged - a push to main - so the version is really calculated from the
+          # commits this pull request adds.
+          # Exported in the shell rather than workflow `env:` because the runner overrides built-in
+          # GITHUB_* variables in step `env:`.
+          export GITHUB_EVENT_NAME=push
+          export GITHUB_REF=refs/heads/main
           npx semantic-release --dry-run --plugins @semantic-release/commit-analyzer,@semantic-release/release-notes-generator | tee "$RUNNER_TEMP/preview.log"
           if ! grep -qE "next release version is|no relevant changes" "$RUNNER_TEMP/preview.log"; then
             echo "::error::semantic-release reported no version and no 'no relevant changes'; the dry run checked nothing."
@@ -77,12 +85,6 @@ jobs:
           fi
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # semantic-release stops immediately on pull_request events ("a new version won't be
-          # published"), before it verifies or analyses anything. Present the merge commit as what
-          # it becomes once merged - a push to main - so the version is really calculated from the
-          # commits this pull request adds.
-          GITHUB_EVENT_NAME: push
-          GITHUB_REF: refs/heads/main
 
   release:
     name: Release & Publish to npm
