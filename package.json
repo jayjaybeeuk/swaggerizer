@@ -72,7 +72,7 @@
   "author": "James Bolton <james@james-bolton.com>",
   "license": "MIT",
   "engines": {
-    "node": ">=22.19.0"
+    "node": ">=24.0.0"
   },
   "repository": {
     "type": "git",
@@ -103,7 +103,7 @@
     "@faker-js/faker": "^10.6.0",
     "@rollup/plugin-node-resolve": "^16.0.3",
     "@rollup/plugin-typescript": "^12.3.1",
-    "@types/node": "^26.6.6",
+    "@types/node": "^24.19.4",
     "@types/yargs": "^17.0.35",
     "esbuild": "^0.28.2",
     "msw": "^3.0.5",
