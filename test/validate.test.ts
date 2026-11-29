@@ -295,3 +295,105 @@ describe("request validation", () => {
     assert.deepEqual(unmatchedIgnore(["nope"], operations), ["nope"]);
   });
 });
+
+describe("readOnly properties in request bodies (#35)", () => {
+  for (const specVersion of ["3.0.3", "3.1.0"]) {
+    test(`a required readOnly property is not required in an ${specVersion} request`, () => {
+      const doc: any = {
+        openapi: specVersion,
+        info: { title: "Pets", version: "1.0.0" },
+        paths: {
+          "/pets": {
+            post: {
+              operationId: "createPet",
+              requestBody: {
+                required: true,
+                content: { "application/json": { schema: { $ref: "#/components/schemas/Pet" } } }
+              },
+              responses: { "201": { description: "created" } }
+            }
+          }
+        },
+        components: {
+          schemas: {
+            Pet: {
+              type: "object",
+              required: ["id", "name"],
+              properties: { id: { type: "integer", readOnly: true }, name: { type: "string" } }
+            }
+          }
+        }
+      };
+      const op = buildCatalogue(doc, "pets").find(entry => entry.key === "post:/pets")!;
+      const validator = createValidator(doc, "pets", specVersion);
+      const run = (body: unknown) =>
+        validator.validateRequest(op, {
+          params: {},
+          query: new URLSearchParams(),
+          headers: {},
+          body,
+          contentType: "application/json"
+        });
+
+      // `id` is readOnly: the server assigns it, so a valid request omits it.
+      assert.deepEqual(run({ name: "Rex" }).request, []);
+      // The writeable required property is still enforced.
+      assert.deepEqual(run({ id: 1 }).request.map(issue => issue.location), ["body.name"]);
+      // A readOnly property that is sent anyway is still checked against its schema.
+      assert.equal(run({ id: "nope", name: "Rex" }).request[0].location, "body.id");
+    });
+
+    test(`a required $ref to a readOnly component is not required in an ${specVersion} request (#35)`, () => {
+      const doc: any = {
+        openapi: specVersion,
+        info: { title: "Pets", version: "1.0.0" },
+        paths: {
+          "/pets": {
+            post: {
+              operationId: "createPet",
+              requestBody: {
+                required: true,
+                content: { "application/json": { schema: { $ref: "#/components/schemas/Pet" } } }
+              },
+              responses: { "201": { description: "created" } }
+            }
+          }
+        },
+        components: {
+          schemas: {
+            Pet: {
+              type: "object",
+              required: ["id", "ownerId", "name"],
+              properties: {
+                id: { type: "integer", readOnly: true },
+                ownerId: { $ref: "#/components/schemas/OwnerId" },
+                name: { $ref: "#/components/schemas/Name" }
+              }
+            },
+            // `readOnly` lives on the component the property points at, not on the property itself.
+            OwnerId: { $ref: "#/components/schemas/Key" },
+            Key: { type: "integer", readOnly: true },
+            Name: { type: "string" }
+          }
+        }
+      };
+      const op = buildCatalogue(doc, "pets").find(entry => entry.key === "post:/pets")!;
+      const validator = createValidator(doc, "pets", specVersion);
+      const run = (body: unknown) =>
+        validator.validateRequest(op, {
+          params: {},
+          query: new URLSearchParams(),
+          headers: {},
+          body,
+          contentType: "application/json"
+        });
+
+      // Both the inline readOnly property and the chain of $refs to a readOnly component are optional.
+      assert.deepEqual(run({ name: "Rex" }).request, []);
+      assert.deepEqual(run({ ownerId: 1 }).request.map(issue => issue.location), ["body.name"]);
+      // A $ref to a writeable component is still enforced, and the readOnly ones are still typed.
+      assert.deepEqual(run({ name: 1 }).request.map(issue => issue.location), ["body.name"]);
+      assert.deepEqual(run({ ownerId: "nope", name: "Rex" }).request.map(issue => issue.location), ["body.ownerId"]);
+    });
+  }
+});
