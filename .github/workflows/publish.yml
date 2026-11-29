@@ -125,8 +125,11 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       # semantic-release tags in `prepare`, before it publishes, so a failed publish leaves a tag for
       # a version that is not on npm - and the next run then sees no commits after that tag and
-      # releases nothing. Check the registry rather than trusting the exit code.
+      # releases nothing. Check the registry rather than trusting the exit code, and run even after a
+      # failed step: a failed release is exactly when the orphaned tag appears. The job still fails,
+      # this only makes sure the log names the tag that has to be deleted.
       - name: Confirm the tag is on npm
+        if: ${{ !cancelled() }}
         run: |
           tag="$(git tag --points-at HEAD --list 'v*' | sort -V | tail -n 1)"
           if [ -z "$tag" ]; then
