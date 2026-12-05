@@ -164,8 +164,9 @@ path strings, parsed JSON).
 | `array` | `explode: true` | `URLSearchParams.getAll()` (repeated keys) |
 | `array` | `explode: false` | split on `,` (`spaceDelimited`: space, `pipeDelimited`: `\|`) |
 | `array` | header/path | split on `,` |
-| `object` | `explode: false` | split on `,`, then on the first `:` |
-| `object` | `explode: true` (query), `deepObject` | keys are **not** rebuilt into an object — reported as `skipped: "object-style"` (a required `deepObject` with no `name[…]` key is still `required`) |
+| `object` | `simple` / `form`, `explode: false` | split on `,` into alternating `key,value` pairs (`R,100,G,200`) |
+| `object` | `simple`, `explode: true` | split on `,`, then on the first `=` (`R=100,G=200`) |
+| `object` | `form` (`explode: true`), `deepObject`, `label`, `matrix` | keys are **not** rebuilt into an object — reported as `skipped: "object-style"` (a required `deepObject` with no `name[…]` key is still `required`) |
 
 `coerceTypes` stays `false` in Ajv: coercion is ours, explicit, and never mutates the request or the
 schema. `useDefaults` stays `false` — a mock must not invent values and then echo them as if the
