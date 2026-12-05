@@ -333,6 +333,18 @@ export function encodeBody(body: unknown, contentType?: string): string | undefi
   return JSON.stringify(body);
 }
 
+/** Encodes characters outside HTTP header printable ASCII/tab so non-Latin-1 scenario names never throw. */
+export function encodeHeaderValue(value: string): string {
+  // The `u` flag matches whole code points; a lone surrogate cannot be encoded, so it becomes U+FFFD.
+  return value.replace(/[^\t \x21-\x7e]/gu, ch => {
+    try {
+      return encodeURIComponent(ch);
+    } catch {
+      return "%EF%BF%BD";
+    }
+  });
+}
+
 /* ------------------------------------------------------------------ routing */
 
 interface CompiledRoute {
