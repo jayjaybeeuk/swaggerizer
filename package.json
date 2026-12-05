@@ -63,6 +63,7 @@
     "typecheck": "tsc --noEmit",
     "pretest": "npm run build",
     "test": "tsx --test test/*.test.ts",
+    "test:coverage": "npm run build && node --import tsx --test --experimental-test-coverage --test-coverage-include=\"src/**\" --test-coverage-lines=90 test/*.test.ts",
     "prepare": "npm run build",
     "example": "node ./dist/cli.js serve --folder ./example_specs --port 8080 --generated ./example_generated --watch",
     "example:generate": "node ./dist/cli.js generate --folder ./example_specs --output ./example_generated --runtime-import ./src/msw --yes",
