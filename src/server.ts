@@ -9,6 +9,7 @@ import {
   buildOperationStates,
   compileRoute,
   encodeBody,
+  encodeHeaderValue,
   candidatePaths,
   operationKey,
   relativeToBase,
@@ -630,17 +631,6 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
     return response.status;
   }
 
-  function encodeHeaderValue(value: string): string {
-    // The `u` flag matches whole code points; a lone surrogate cannot be encoded, so it becomes U+FFFD.
-    return value.replace(/[^\t \x21-\x7e]/gu, ch => {
-      try {
-        return encodeURIComponent(ch);
-      } catch {
-        return "%EF%BF%BD";
-      }
-    });
-  }
-
   async function serveMock(req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<boolean> {
     const started = Date.now();
     const method = (req.method || "GET").toLowerCase();
@@ -750,7 +740,7 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
         res.statusCode = outcome.status;
         for (const [name, value] of Object.entries(outcome.headers || {})) res.setHeader(name, value);
         res.setHeader("X-Swaggerizer-Scenario", encodeHeaderValue(`${outcome.status}:handler`));
-        const payload = outcome.status === 204 || outcome.status === 304 ? undefined : encodeBody(outcome.body, contentType);
+        const payload = outcome.status === 204 || outcome.status === 304 || method === "head" ? undefined : encodeBody(outcome.body, contentType);
         if (payload !== undefined && contentType) res.setHeader("Content-Type", contentType);
         res.end(payload);
         recordRequest({ ...entry, status: outcome.status, example: "handler", contentType, ms: Date.now() - started });

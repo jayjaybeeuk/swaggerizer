@@ -360,3 +360,142 @@ describe("MSW runtime with config features", () => {
     assert.deepEqual((await call("https://gateway.test/v4/banking/businesses/b9/expenses")).json, [], "reset clears the store");
   });
 });
+
+describe("MSW runtime header encoding, fallback matching, delay persistence and HEAD handlers", () => {
+  test("encodes non-Latin-1 example names in X-Swaggerizer-Scenario without throwing", async () => {
+    const msw = setupServer();
+    const manifest: SwaggerizerManifest = {
+      specId: "unicode",
+      basePaths: [],
+      operations: [
+        {
+          key: "get:/items",
+          method: "get",
+          route: "/items",
+          specId: "unicode",
+          tags: [],
+          responses: [
+            {
+              code: "200",
+              status: 200,
+              contentTypes: ["application/json"],
+              hasBody: true,
+              examples: [
+                { name: "Not found \u2013 v2", value: { ok: true } },
+                { name: "Party \u{1F389}", value: { party: true } }
+              ]
+            }
+          ],
+          defaultCode: "200",
+          defaultExample: "Not found \u2013 v2"
+        }
+      ]
+    };
+    const mocks = createSwaggerizerMocks({ manifests: [manifest], storageKey: false });
+    msw.use(...mocks.handlers);
+    msw.listen({ onUnhandledRequest: "bypass" });
+    try {
+      const res = await call("https://unicode.test/items");
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get("x-swaggerizer-scenario"), "200:Not found %E2%80%93 v2");
+      await mocks.select({ method: "get", route: "/items", example: "Party \u{1F389}" });
+      const emoji = await call("https://unicode.test/items");
+      assert.equal(emoji.headers.get("x-swaggerizer-scenario"), "200:Party %F0%9F%8E%89");
+    } finally {
+      msw.close();
+    }
+  });
+
+  test("does not match a nested templated fallback handler to a shorter static route", async () => {
+    const msw = setupServer();
+    const manifest: SwaggerizerManifest = {
+      specId: "pets",
+      basePaths: ["/v1"],
+      operations: [
+        {
+          key: "get:/pets",
+          method: "get",
+          route: "/pets",
+          specId: "pets",
+          tags: [],
+          responses: [{ code: "200", status: 200, contentTypes: ["application/json"], hasBody: true, examples: [], generated: [{ id: 1 }] }],
+          defaultCode: "200",
+          defaultExample: "generated"
+        }
+      ]
+    };
+    const fallbackHandlers = [
+      mswHttp.get("*/owners/:ownerId/pets", () => HttpResponse.json({ wrong: true })),
+      mswHttp.get("*/v1/pets", () => HttpResponse.json({ right: true }))
+    ];
+    const mocks = createSwaggerizerMocks({ manifests: [manifest], fallbackHandlers, storageKey: false });
+    msw.use(...mocks.handlers);
+    msw.listen({ onUnhandledRequest: "bypass" });
+    try {
+      assert.deepEqual((await call("https://pets.test/v1/pets")).json, { right: true });
+    } finally {
+      msw.close();
+    }
+  });
+
+  test("preserves an explicit delay: 0 override in localStorage when a default delay is configured", async () => {
+    const data = new Map<string, string>();
+    const previous = (globalThis as any).localStorage;
+    (globalThis as any).localStorage = {
+      getItem: (k: string) => data.get(k) ?? null,
+      setItem: (k: string, v: string) => void data.set(k, v),
+      removeItem: (k: string) => void data.delete(k)
+    };
+    const key = "swaggerizer:delay-test";
+    try {
+      const manifest = await manifestFor("petstore.yaml");
+      const mocks = createSwaggerizerMocks({ manifests: [manifest], storageKey: key, delay: 500 });
+      await mocks.select({ method: "get", route: "/pets", delay: 0 });
+      const stored = JSON.parse(data.get(key)!);
+      assert.equal(stored["get:/pets"].delay, 0);
+
+      const reloaded = createSwaggerizerMocks({ manifests: [manifest], storageKey: key, delay: 500 });
+      assert.equal(reloaded.operations().find(op => op.key === "get:/pets")!.delay, 0);
+    } finally {
+      (globalThis as any).localStorage = previous;
+    }
+  });
+
+  test("omits response body for HEAD custom handlers and validates select() inputs", async () => {
+    const msw = setupServer();
+    const manifest: SwaggerizerManifest = {
+      specId: "head",
+      basePaths: [],
+      operations: [
+        {
+          key: "head:/ping",
+          method: "head",
+          route: "/ping",
+          specId: "head",
+          tags: [],
+          responses: [{ code: "200", status: 200, contentTypes: [], hasBody: false, examples: [] }],
+          defaultCode: "200",
+          defaultExample: "empty"
+        }
+      ]
+    };
+    const mocks = createSwaggerizerMocks({
+      manifests: [manifest],
+      storageKey: false,
+      handlers: { "HEAD /ping": ({ json }) => json({ ignored: true }, 200, { "X-Alive": "1" }) }
+    });
+    msw.use(...mocks.handlers);
+    msw.listen({ onUnhandledRequest: "bypass" });
+    try {
+      const res = await fetch("https://head.test/ping", { method: "HEAD" });
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get("x-alive"), "1");
+      assert.equal(await res.text(), "");
+      await assert.rejects(mocks.select([]), /cannot be empty/);
+      await assert.rejects(mocks.select({ method: 123 as any, route: "/ping" }), /string `method` and `route`/);
+    } finally {
+      msw.close();
+    }
+  });
+});
+
