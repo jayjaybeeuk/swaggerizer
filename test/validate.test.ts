@@ -398,6 +398,108 @@ describe("readOnly properties in request bodies (#35)", () => {
   }
 });
 
+describe("OpenAPI object parameter serialisation (#36)", () => {
+  const colorSchema = {
+    type: "object",
+    required: ["R", "G"],
+    additionalProperties: false,
+    properties: {
+      R: { type: "integer", minimum: 0, maximum: 255 },
+      G: { type: "integer", minimum: 0, maximum: 255 },
+      B: { type: "integer", minimum: 0, maximum: 255 }
+    }
+  };
+
+  const docObj: any = {
+    openapi: "3.0.3",
+    info: { title: "Colors", version: "1.0.0" },
+    paths: {
+      "/path-simple/{color}": {
+        get: {
+          operationId: "pathSimple",
+          parameters: [{ name: "color", in: "path", required: true, schema: colorSchema }],
+          responses: { "200": { description: "ok" } }
+        }
+      },
+      "/path-exploded/{color}": {
+        get: {
+          operationId: "pathExploded",
+          parameters: [{ name: "color", in: "path", required: true, style: "simple", explode: true, schema: colorSchema }],
+          responses: { "200": { description: "ok" } }
+        }
+      },
+      "/path-label/{color}": {
+        get: {
+          operationId: "pathLabel",
+          parameters: [{ name: "color", in: "path", required: true, style: "label", schema: colorSchema }],
+          responses: { "200": { description: "ok" } }
+        }
+      },
+      "/query-and-header": {
+        get: {
+          operationId: "queryAndHeader",
+          parameters: [
+            { name: "color", in: "query", style: "form", explode: false, schema: colorSchema },
+            { name: "x-color", in: "header", schema: colorSchema },
+            { name: "x-color-exp", in: "header", explode: true, schema: colorSchema },
+            { name: "c_color", in: "cookie", explode: false, schema: colorSchema }
+          ],
+          responses: { "200": { description: "ok" } }
+        }
+      }
+    }
+  };
+
+  const opsObj = buildCatalogue(docObj, "colors");
+  const opObj = (key: string) => opsObj.find(op => op.key === key)!;
+  const vObj = createValidator(docObj, "colors", "3.0.3");
+  const run = (key: string, extra: Partial<ValidationInput>) =>
+    vObj.validateRequest(opObj(key), { params: {}, query: new URLSearchParams(), headers: {}, ...extra });
+
+  test("parses simple/form explode:false as alternating key,value pairs", () => {
+    assert.deepEqual(run("get:/path-simple/{color}", { params: { color: "R,100,G,200" } }).request, []);
+    assert.deepEqual(run("get:/query-and-header", { query: new URLSearchParams("color=R,100,G,200,B,50") }).request, []);
+    assert.deepEqual(run("get:/query-and-header", { headers: { "x-color": "R,100,G,200" } }).request, []);
+    assert.deepEqual(run("get:/query-and-header", { headers: { cookie: "c_color=R,100,G,200" } }).request, []);
+
+    const badType = run("get:/path-simple/{color}", { params: { color: "R,abc,G,200" } });
+    assert.equal(badType.request[0].location, "path.color.R");
+    assert.equal(badType.request[0].keyword, "type");
+
+    const extraProp = run("get:/query-and-header", { query: new URLSearchParams("color=R,100,G,200,A,1") });
+    assert.equal(extraProp.request[0].keyword, "additionalProperties");
+
+    const odd = run("get:/path-simple/{color}", { params: { color: "R,100,G" } });
+    assert.equal(odd.request[0].location, "path.color");
+    assert.equal(odd.request[0].keyword, "parse");
+  });
+
+  test("parses simple explode:true as key=value pairs", () => {
+    assert.deepEqual(run("get:/path-exploded/{color}", { params: { color: "R=100,G=200" } }).request, []);
+    assert.deepEqual(run("get:/query-and-header", { headers: { "x-color-exp": "R=100,G=200,B=255" } }).request, []);
+
+    const badType = run("get:/path-exploded/{color}", { params: { color: "R=nope,G=200" } });
+    assert.equal(badType.request[0].location, "path.color.R");
+    assert.equal(badType.request[0].keyword, "type");
+
+    const malformed = run("get:/path-exploded/{color}", { params: { color: "R:100,G:200" } });
+    assert.equal(malformed.request[0].location, "path.color");
+    assert.equal(malformed.request[0].keyword, "parse");
+  });
+
+  test("skips unsupported object styles like label instead of mis-parsing them", () => {
+    const res = run("get:/path-label/{color}", { params: { color: ".R.100.G.200" } });
+    assert.deepEqual(res.request, []);
+    assert.equal(res.skipped, "object-style");
+  });
+
+  test("treats __proto__ keys safely without prototype pollution", () => {
+    const res = run("get:/query-and-header", { query: new URLSearchParams("color=R,100,G,200,__proto__,1") });
+    assert.equal(({} as any).polluted, undefined);
+    assert.equal(res.request[0].keyword, "additionalProperties");
+  });
+});
+
 describe("OAS 3.0 boolean exclusiveMinimum/exclusiveMaximum and nullable enum/const (#37)", () => {
   const docBounds: any = {
     openapi: "3.0.3",
@@ -491,4 +593,3 @@ describe("OAS 3.0 boolean exclusiveMinimum/exclusiveMaximum and nullable enum/co
     assert.equal(badConst.request[0].location, "body.kind");
   });
 });
-
