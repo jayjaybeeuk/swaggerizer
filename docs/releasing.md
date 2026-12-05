@@ -46,8 +46,9 @@ uses OIDC when no registry token is configured, which is why the release job fai
 ## Pull-request preview
 
 Every pull request runs the release dry run: `semantic-release --dry-run` on the merge commit,
-which prints the version and notes the merge would produce, then stops before tagging. Two things
-make that work, both in `publish.yml`:
+which prints the version and notes the merge would produce, posts (and updates on each push) a
+comment on the pull request with the result, and stops before tagging. Two things make that work,
+both in `publish.yml`:
 
 - semantic-release refuses to run on `pull_request` events ("a new version won't be published")
   before it analyses anything, so the job tells it the run is a push to `main`. The version is then
