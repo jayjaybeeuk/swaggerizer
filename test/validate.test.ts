@@ -500,3 +500,96 @@ describe("OpenAPI object parameter serialisation (#36)", () => {
   });
 });
 
+describe("OAS 3.0 boolean exclusiveMinimum/exclusiveMaximum and nullable enum/const (#37)", () => {
+  const docBounds: any = {
+    openapi: "3.0.3",
+    info: { title: "Bounds", version: "1.0.0" },
+    paths: {
+      "/bounds": {
+        get: {
+          operationId: "checkBounds",
+          parameters: [
+            { name: "n", in: "query", schema: { type: "integer", minimum: 0, exclusiveMinimum: true } },
+            { name: "max", in: "query", schema: { type: "integer", maximum: 10, exclusiveMaximum: true } },
+            { name: "inc", in: "query", schema: { type: "integer", minimum: 5, exclusiveMinimum: false } }
+          ],
+          responses: { "200": { description: "ok" } }
+        },
+        post: {
+          operationId: "postBounds",
+          requestBody: {
+            required: true,
+            content: { "application/json": { schema: { $ref: "#/components/schemas/Payload" } } }
+          },
+          responses: { "200": { description: "ok" } }
+        }
+      }
+    },
+    components: {
+      schemas: {
+        Payload: {
+          type: "object",
+          properties: {
+            score: { type: "number", minimum: 0, exclusiveMinimum: true, maximum: 1, exclusiveMaximum: true },
+            status: { type: "string", enum: ["open", "closed"], nullable: true },
+            untypedEnum: { enum: ["x", "y"], nullable: true },
+            kind: { type: "string", const: "fixed", nullable: true }
+          }
+        }
+      }
+    }
+  };
+
+  const ops = buildCatalogue(docBounds, "bounds");
+  const op = (key: string) => ops.find(entry => entry.key === key)!;
+  const v = createValidator(docBounds, "bounds", "3.0.3");
+  const run = (key: string, extra: Partial<ValidationInput>) =>
+    v.validateRequest(op(key), { params: {}, query: new URLSearchParams(), headers: {}, ...extra });
+
+  test("compiles and enforces OAS 3.0 boolean exclusiveMinimum/exclusiveMaximum in query params", () => {
+    assert.deepEqual(run("get:/bounds", { query: new URLSearchParams("n=1&max=9&inc=5") }).request, []);
+    assert.equal(run("get:/bounds", { query: new URLSearchParams("n=1&max=9&inc=5") }).skipped, undefined);
+
+    const atMin = run("get:/bounds", { query: new URLSearchParams("n=0") });
+    assert.equal(atMin.request[0].location, "query.n");
+    assert.equal(atMin.request[0].keyword, "exclusiveMinimum");
+
+    const badType = run("get:/bounds", { query: new URLSearchParams("n=abc") });
+    assert.equal(badType.request[0].location, "query.n");
+    assert.equal(badType.request[0].keyword, "type");
+
+    const atMax = run("get:/bounds", { query: new URLSearchParams("max=10") });
+    assert.equal(atMax.request[0].location, "query.max");
+    assert.equal(atMax.request[0].keyword, "exclusiveMaximum");
+
+    const belowInc = run("get:/bounds", { query: new URLSearchParams("inc=4") });
+    assert.equal(belowInc.request[0].location, "query.inc");
+    assert.equal(belowInc.request[0].keyword, "minimum");
+  });
+
+  test("compiles and enforces boolean exclusive bounds and nullable enum/const inside component $refs", () => {
+    const valid = run("post:/bounds", {
+      body: { score: 0.5, status: null, untypedEnum: null, kind: null },
+      contentType: "application/json"
+    });
+    assert.deepEqual(valid.request, []);
+    assert.equal(valid.skipped, undefined);
+
+    const validNonNull = run("post:/bounds", {
+      body: { score: 0.5, status: "open", untypedEnum: "x", kind: "fixed" },
+      contentType: "application/json"
+    });
+    assert.deepEqual(validNonNull.request, []);
+
+    const atBound = run("post:/bounds", { body: { score: 0 }, contentType: "application/json" });
+    assert.equal(atBound.request[0].location, "body.score");
+    assert.equal(atBound.request[0].keyword, "exclusiveMinimum");
+
+    const badEnum = run("post:/bounds", { body: { status: "other" }, contentType: "application/json" });
+    assert.equal(badEnum.request[0].location, "body.status");
+    assert.equal(badEnum.request[0].keyword, "enum");
+
+    const badConst = run("post:/bounds", { body: { kind: "wrong" }, contentType: "application/json" });
+    assert.equal(badConst.request[0].location, "body.kind");
+  });
+});
