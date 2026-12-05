@@ -53,6 +53,8 @@ jobs:
       # semantic-release's own auth probe is a `git push --dry-run` to the release branch; without
       # write it aborts before it reports a version.
       contents: write
+      # Post (and update) the computed release version as a comment on the pull request.
+      pull-requests: write
       # No `id-token: write`, deliberately. A pull_request run executes the workflow file from the
       # pull request, so an npm publish credential here would let any branch publish a version
       # without review. The dry run therefore loads only the analyser and the note generator, which
@@ -85,6 +87,50 @@ jobs:
           fi
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Post release preview comment on the pull request
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -eo pipefail
+          clean_log="$RUNNER_TEMP/preview-clean.log"
+          sed -E 's/\x1B\[[0-9;]*[[:alpha:]]//g' "$RUNNER_TEMP/preview.log" > "$clean_log"
+
+          version="$(sed -nE 's/.*The next release version is ([^[:space:]]+).*/\1/p' "$clean_log" | tail -n 1)"
+          comment_file="$RUNNER_TEMP/preview-comment.md"
+          marker="<!-- swaggerizer-release-preview -->"
+
+          if [ -n "$version" ]; then
+            notes="$(awk -v v="$version" '
+              found { sub(/^    \* /, "* "); print }
+              index($0, "Release note for version " v ":") { found = 1 }
+            ' "$clean_log")"
+            {
+              printf '%s\n' "$marker"
+              printf '### Release preview\n\n'
+              printf 'Merging this PR would publish **`v%s`**.\n' "$version"
+              if [ -n "${notes//[[:space:]]/}" ]; then
+                printf '\n<details>\n<summary>Release notes</summary>\n\n%s\n\n</details>\n' "$notes"
+              fi
+            } > "$comment_file"
+          else
+            {
+              printf '%s\n' "$marker"
+              printf '### Release preview\n\n'
+              printf 'Merging this PR would **not** publish a new version (no release-triggering commits).\n'
+            } > "$comment_file"
+          fi
+
+          comment_id="$(gh api "repos/${GH_REPO}/issues/${PR_NUMBER}/comments" --paginate \
+            --jq '.[] | select(.user.type == "Bot" and (.body | contains("<!-- swaggerizer-release-preview -->"))) | .id' \
+            | awk 'NR == 1 { print }')"
+
+          if [ -n "$comment_id" ]; then
+            gh api --method PATCH "repos/${GH_REPO}/issues/comments/${comment_id}" -F "body=@${comment_file}" >/dev/null
+          else
+            gh api --method POST "repos/${GH_REPO}/issues/${PR_NUMBER}/comments" -F "body=@${comment_file}" >/dev/null
+          fi
 
   release:
     name: Release & Publish to npm
