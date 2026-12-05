@@ -12,9 +12,11 @@
 import { bypass, delay as mswDelay, getResponse, http, HttpResponse, passthrough } from "msw";
 import type { RequestHandler } from "msw";
 import {
+  applyAliases,
   applySelection,
   buildOperationStates,
   encodeBody,
+  encodeHeaderValue,
   operationKey,
   parseScenarioHeader,
   resolveResponse,
@@ -23,7 +25,6 @@ import {
   SCENARIO_HEADER,
   toMswPath
 } from "./scenario";
-import { applyAliases } from "./scenario";
 import {
   createHandlerContext,
   decodeSegment,
@@ -118,15 +119,15 @@ function stable(value: unknown): string {
 }
 
 /** A choice without its no-op fields, so it can be compared with a default baked in by `generate`. */
-function normaliseScenario(value: Scenario | undefined): Scenario {
+function normaliseScenario(value: Scenario | undefined, defaultDelay = 0): Scenario {
   const out: Scenario = { ...(value || {}) };
   if (out.mode === "mock") delete out.mode;
-  if (!out.delay) delete out.delay;
+  if (out.delay === undefined || (out.delay === 0 && defaultDelay === 0)) delete out.delay;
   return out;
 }
 
-function sameScenario(a: Scenario | undefined, b: Scenario | undefined): boolean {
-  return stable(normaliseScenario(a)) === stable(normaliseScenario(b));
+function sameScenario(a: Scenario | undefined, b: Scenario | undefined, defaultDelay = 0): boolean {
+  return stable(normaliseScenario(a, defaultDelay)) === stable(normaliseScenario(b, defaultDelay));
 }
 
 export function createSwaggerizerMocks(options: SwaggerizerMswOptions = {}): SwaggerizerMocks {
@@ -137,6 +138,7 @@ export function createSwaggerizerMocks(options: SwaggerizerMswOptions = {}): Swa
   const syncInterval = options.syncInterval ?? 1000;
   const report = options.reportRequests ?? Boolean(server);
   const base = (options.baseUrl ?? "*").replace(/\/+$/, "");
+  const defaultDelay = Math.max(0, Number(options.delay) || 0);
 
   const defaults: ScenarioMap = {};
   for (const m of manifests) Object.assign(defaults, m.scenarios || {});
@@ -160,7 +162,7 @@ export function createSwaggerizerMocks(options: SwaggerizerMswOptions = {}): Swa
   function overrides(): ScenarioMap {
     const out: ScenarioMap = {};
     for (const [key, value] of Object.entries(scenarios)) {
-      if (!sameScenario(value, defaults[key])) out[key] = value;
+      if (!sameScenario(value, defaults[key], defaultDelay)) out[key] = value;
     }
     return out;
   }
@@ -239,6 +241,7 @@ export function createSwaggerizerMocks(options: SwaggerizerMswOptions = {}): Swa
 
   async function select(selection: ScenarioSelection | ScenarioSelection[]): Promise<OperationState[]> {
     const list = Array.isArray(selection) ? selection : [selection];
+    if (list.length === 0) throw new Error("Selection list cannot be empty.");
     if (server) {
       const result = await serverFetch("/api/select", {
         method: "POST",
@@ -253,6 +256,9 @@ export function createSwaggerizerMocks(options: SwaggerizerMswOptions = {}): Swa
     const next = { ...scenarios };
     const keys: string[] = [];
     for (const item of list) {
+      if (!item || typeof item.method !== "string" || typeof item.route !== "string") {
+        throw new Error("Each selection needs a string `method` and `route`.");
+      }
       const key = operationKey(item.method, item.route);
       const op = current.find(o => o.key === key && o.active) || current.find(o => o.key === key);
       if (!op) throw new Error(`No operation ${String(item.method).toUpperCase()} ${item.route} in the manifests.`);
@@ -309,14 +315,28 @@ export function createSwaggerizerMocks(options: SwaggerizerMswOptions = {}): Swa
 
   // orval's handler for each operation, so a "generated" response is produced by exactly that
   // handler — not by whichever less specific route happens to match next in the chain.
-  const shapeOf = (p: unknown) => (typeof p === "string" ? p.replace(/^\*/, "").replace(/:[^/]+/g, ":") : undefined);
+  const shapeOf = (p: unknown) => {
+    if (typeof p !== "string") return undefined;
+    const stripped = p.replace(/^\*/, "").replace(/^https?:\/\/[^/]+/i, "");
+    return stripped.replace(/:[^/]+/g, ":");
+  };
   const fallbackFor = new Map<string, RequestHandler>();
-  for (const { op } of unique) {
+  for (const { op, manifest } of unique) {
     const shape = toMswPath(op.route).replace(/:[^/]+/g, ":");
+    const expectedShapes = new Set([shape, ...manifest.basePaths.map(b => `${b}${shape}`)]);
     const candidates = fallbackHandlers.filter(h => String((h as any).info?.method ?? "").toLowerCase() === op.method);
     const found =
-      candidates.find(h => shapeOf((h as any).info?.path) === shape) ||
-      candidates.find(h => shapeOf((h as any).info?.path)?.endsWith(shape));
+      candidates.find(h => {
+        const candidateShape = shapeOf((h as any).info?.path);
+        return candidateShape !== undefined && expectedShapes.has(candidateShape);
+      }) ||
+      candidates.find(h => {
+        const candidateShape = shapeOf((h as any).info?.path);
+        if (!candidateShape || !candidateShape.endsWith(shape)) return false;
+        const prefix = candidateShape.slice(0, -shape.length);
+        // Only allow static base-path prefixes (never nested templated routes like `/owners/:id/pets`).
+        return !prefix.includes(":");
+      });
     if (found) fallbackFor.set(op.key, found);
   }
 
@@ -332,10 +352,11 @@ export function createSwaggerizerMocks(options: SwaggerizerMswOptions = {}): Swa
     return [...paths];
   }
 
-  function respondWith(result: HandlerResult): Response {
+  function respondWith(result: HandlerResult, method: string): Response {
     const contentType = result.contentType ?? (result.body !== undefined ? (typeof result.body === "string" ? "text/plain" : "application/json") : undefined);
-    const headers: Record<string, string> = { ...(result.headers || {}), "X-Swaggerizer-Scenario": `${result.status}:handler` };
-    const payload = result.status === 204 || result.status === 304 ? undefined : encodeBody(result.body, contentType);
+    const headers: Record<string, string> = { ...(result.headers || {}), "X-Swaggerizer-Scenario": encodeHeaderValue(`${result.status}:handler`) };
+    const noBody = result.status === 204 || result.status === 304 || method.toUpperCase() === "HEAD";
+    const payload = noBody ? undefined : encodeBody(result.body, contentType);
     if (payload !== undefined && contentType) headers["Content-Type"] = contentType;
     return new HttpResponse(payload ?? null, { status: result.status, headers });
   }
@@ -387,7 +408,7 @@ export function createSwaggerizerMocks(options: SwaggerizerMswOptions = {}): Swa
           if (isHandlerResult(outcome)) {
             if (state.delay > 0) await mswDelay(state.delay);
             reportRequest({ ...entry, status: outcome.status, example: "handler", ms: Date.now() - started });
-            return respondWith(outcome);
+            return respondWith(outcome, request.method);
           }
         }
 
@@ -412,7 +433,7 @@ export function createSwaggerizerMocks(options: SwaggerizerMswOptions = {}): Swa
           }
         }
 
-        const headers: Record<string, string> = { ...(resolved.headers || {}), "X-Swaggerizer-Scenario": `${resolved.code}:${resolved.variant}` };
+        const headers: Record<string, string> = { ...(resolved.headers || {}), "X-Swaggerizer-Scenario": encodeHeaderValue(`${resolved.code}:${resolved.variant}`) };
         const noBody = resolved.status === 204 || resolved.status === 304 || request.method === "HEAD";
         const payload = noBody ? undefined : encodeBody(resolved.body, resolved.contentType);
         if (payload !== undefined && resolved.contentType) headers["Content-Type"] = resolved.contentType;
