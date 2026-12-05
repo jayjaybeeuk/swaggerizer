@@ -153,11 +153,31 @@ function sample(schemaIn: Json, ctx: SampleContext): Json {
 }
 
 function clampNumber(schema: Json, fallback: number, integer: boolean): number {
+  const step = integer ? 1 : 0.5;
+  let low = -Infinity;
+  let high = Infinity;
+  if (typeof schema.minimum === "number") {
+    low = Math.max(low, schema.exclusiveMinimum === true ? schema.minimum + step : schema.minimum);
+  }
+  if (typeof schema.exclusiveMinimum === "number") {
+    low = Math.max(low, schema.exclusiveMinimum + step);
+  }
+  if (typeof schema.maximum === "number") {
+    high = Math.min(high, schema.exclusiveMaximum === true ? schema.maximum - step : schema.maximum);
+  }
+  if (typeof schema.exclusiveMaximum === "number") {
+    high = Math.min(high, schema.exclusiveMaximum - step);
+  }
+  if (!integer && low > high) {
+    const rawLow = typeof schema.exclusiveMinimum === "number" ? schema.exclusiveMinimum : schema.minimum;
+    const rawHigh = typeof schema.exclusiveMaximum === "number" ? schema.exclusiveMaximum : schema.maximum;
+    if (typeof rawLow === "number" && typeof rawHigh === "number" && rawLow < rawHigh) {
+      return (rawLow + rawHigh) / 2;
+    }
+  }
   let value = fallback;
-  if (typeof schema.minimum === "number") value = Math.max(value, schema.minimum);
-  if (typeof schema.exclusiveMinimum === "number") value = Math.max(value, schema.exclusiveMinimum + 1);
-  if (typeof schema.maximum === "number") value = Math.min(value, schema.maximum);
-  if (typeof schema.exclusiveMaximum === "number") value = Math.min(value, schema.exclusiveMaximum - 1);
+  if (low > -Infinity) value = Math.max(value, integer ? Math.ceil(low) : low);
+  if (high < Infinity) value = Math.min(value, integer ? Math.floor(high) : high);
   return integer ? Math.round(value) : value;
 }
 

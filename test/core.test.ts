@@ -88,6 +88,11 @@ describe("catalogue", () => {
       }),
       { id: 10, when: "2024-01-01T12:00:00Z", kind: "a" }
     );
+    assert.equal(sampleFromSchema({ type: "integer", minimum: 5, exclusiveMinimum: true }), 6);
+    assert.equal(sampleFromSchema({ type: "integer", maximum: 0, exclusiveMaximum: true }), -1);
+    assert.equal(sampleFromSchema({ type: "number", exclusiveMinimum: 0, exclusiveMaximum: 1 }), 0.5);
+    assert.equal(sampleFromSchema({ type: "number", exclusiveMinimum: 0, exclusiveMaximum: 0.5 }), 0.25);
+    assert.equal(sampleFromSchema({ type: "integer", minimum: 1.2 }), 2);
   });
 });
 

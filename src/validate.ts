@@ -77,11 +77,46 @@ function withoutNullable(node: any): any {
   for (const [key, value] of Object.entries(node)) out[key] = withoutNullable(value);
   if (out.nullable !== true) return out;
   delete out.nullable;
+  if (Array.isArray(out.enum) && !out.enum.includes(null)) {
+    out.enum = [...out.enum, null];
+  }
+  if ("const" in out && out.const !== null) {
+    return { anyOf: [out, { type: "null" }] };
+  }
   if (typeof out.type === "string") out.type = [out.type, "null"];
   else if (Array.isArray(out.type)) {
     if (!out.type.includes("null")) out.type = [...out.type, "null"];
   } else if (out.$ref || out.allOf || out.oneOf || out.anyOf || out.not) {
     return { anyOf: [out, { type: "null" }] };
+  }
+  return out;
+}
+
+/**
+ * OAS 3.0 and Swagger 2 spell exclusive bounds as booleans paired with `minimum`/`maximum`
+ * (JSON Schema draft-04). Ajv's draft-07 validator expects numeric `exclusiveMinimum`/`exclusiveMaximum`
+ * and refuses to compile booleans, silently disabling validation for the schema.
+ */
+function normaliseExclusiveBounds(node: any): any {
+  if (Array.isArray(node)) return node.map(normaliseExclusiveBounds);
+  if (!node || typeof node !== "object") return node;
+  const out: Record<string, any> = {};
+  for (const [key, value] of Object.entries(node)) out[key] = normaliseExclusiveBounds(value);
+  if (typeof out.exclusiveMinimum === "boolean") {
+    if (out.exclusiveMinimum && typeof out.minimum === "number") {
+      out.exclusiveMinimum = out.minimum;
+      delete out.minimum;
+    } else {
+      delete out.exclusiveMinimum;
+    }
+  }
+  if (typeof out.exclusiveMaximum === "boolean") {
+    if (out.exclusiveMaximum && typeof out.maximum === "number") {
+      out.exclusiveMaximum = out.maximum;
+      delete out.maximum;
+    } else {
+      delete out.exclusiveMaximum;
+    }
   }
   return out;
 }
@@ -113,6 +148,10 @@ function withoutReadOnlyRequired(node: any, doc: any): any {
     else delete out.required;
   }
   return out;
+}
+
+function prepareSchema(node: any, doc: any): any {
+  return withoutReadOnlyRequired(normaliseExclusiveBounds(withoutNullable(node)), doc);
 }
 
 /** Points a schema's internal refs at the registered document so it can be compiled standalone. */
@@ -395,7 +434,7 @@ export function createValidator(doc: any, specId: string, specVersion?: string):
   const base = `urn:swaggerizer:${encodeURIComponent(specId)}`;
   const ajv = createAjv(specVersion);
   try {
-    ajv.addSchema(withoutReadOnlyRequired(withoutNullable(structuredClone(doc)), doc), base);
+    ajv.addSchema(prepareSchema(structuredClone(doc), doc), base);
   } catch {
     // A document Ajv refuses to register simply leaves every check skipped, never the mock broken.
   }
@@ -406,7 +445,7 @@ export function createValidator(doc: any, specId: string, specVersion?: string):
   function compile(schema: any): ValidateFn | undefined {
     try {
       // Inline operation schemas get the same rewrites as the registered document.
-      return ajv.compile(withBaseRefs(withoutReadOnlyRequired(withoutNullable(schema), doc), base)) as ValidateFn;
+      return ajv.compile(withBaseRefs(prepareSchema(schema, doc), base)) as ValidateFn;
     } catch {
       return undefined;
     }
