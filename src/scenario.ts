@@ -443,6 +443,8 @@ export function candidatePaths(pathname: string, basePaths: string[] = [], alias
 /** The base path that prefixes `pathname` (after aliases), and the path relative to it. */
 export function relativeToBase(pathname: string, basePaths: string[] = [], aliases: Record<string, string> = {}): string {
   const [aliased = pathname] = applyAliases(pathname, aliases);
-  const base = basePaths.find(b => aliased === b || aliased.startsWith(b + "/"));
+  const base = [...basePaths]
+    .sort((a, b) => b.length - a.length)
+    .find(b => b && (aliased === b || aliased.startsWith(b + "/")));
   return base ? aliased.slice(base.length) || "/" : aliased;
 }

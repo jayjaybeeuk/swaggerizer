@@ -27,7 +27,7 @@ export interface PullResult {
 
 /** JSON is re-indented so diffs of committed specs stay readable; YAML is kept as served. */
 export function normaliseSpecText(text: string): { text: string; ext: "json" | "yaml" } {
-  const trimmed = text.trim();
+  const trimmed = text.replace(/^\uFEFF/, "").trim();
   if (trimmed.startsWith("{")) {
     return { text: JSON.stringify(JSON.parse(trimmed), null, 2) + "\n", ext: "json" };
   }

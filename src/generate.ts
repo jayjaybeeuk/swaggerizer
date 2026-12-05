@@ -126,14 +126,21 @@ function coversAllSpecs(specInputs: string | string[] | undefined): boolean {
 }
 
 /** Entries of an existing index.ts, so a run over some of the specs keeps the others exported. */
-function readIndexEntries(file: string): Array<{ id: string; clientModule: string }> {
+function readIndexEntries(file: string): Array<{ id: string; clientModule: string | undefined }> {
   let source: string;
   try {
     source = fs.readFileSync(file, "utf8");
   } catch {
     return [];
   }
-  return [...source.matchAll(/^export \* as \w+ from "\.\/([^"/]+)\/([^"]+)";$/gm)].map(m => ({ id: m[1], clientModule: m[2] }));
+  const clientModules = new Map(
+    [...source.matchAll(/^export \* as \w+ from "\.\/([^"/]+)\/([^"]+)";$/gm)].map(m => [m[1], m[2]])
+  );
+  const manifestIds = [...source.matchAll(/^import \{ manifest as \w+Manifest, fallbackHandlers as \w+Fallback \} from "\.\/([^"/]+)\/swaggerizer";$/gm)].map(m => m[1]);
+  if (manifestIds.length > 0) {
+    return manifestIds.map(id => ({ id, clientModule: clientModules.get(id) }));
+  }
+  return [...clientModules].map(([id, clientModule]) => ({ id, clientModule }));
 }
 
 export interface SpecTarget {
@@ -243,7 +250,12 @@ function mergeOrval(...parts: Array<Record<string, unknown> | undefined>): Recor
   for (const part of parts) {
     for (const [key, value] of Object.entries(part || {})) {
       out[key] =
-        value && typeof value === "object" && !Array.isArray(value) && out[key] && typeof out[key] === "object"
+        value &&
+        typeof value === "object" &&
+        !Array.isArray(value) &&
+        out[key] &&
+        typeof out[key] === "object" &&
+        !Array.isArray(out[key])
           ? mergeOrval(out[key], value as Record<string, unknown>)
           : value;
     }
@@ -301,7 +313,9 @@ export function moveMocks(id: string, dir: string, mocksDir: string): void {
   for (const name of [`${id}.msw.ts`, `${id}.faker.ts`]) {
     const from = path.join(dir, name);
     if (!fs.existsSync(from)) continue;
-    const source = fs.readFileSync(from, "utf8").replace(/from (['"])\.\/model\1/g, `from $1${modelImport}$1`);
+    const source = fs
+      .readFileSync(from, "utf8")
+      .replace(/from (['"])\.\/model(\/[^'"]*)?\1/g, `from $1${modelImport}$2$1`);
     fs.writeFileSync(path.join(mocksDir, name), source);
     fs.rmSync(from);
   }

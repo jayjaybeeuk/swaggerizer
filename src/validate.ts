@@ -246,7 +246,9 @@ function coerceScalar(doc: any, value: string, schemaIn: any): unknown {
   const { node: schema } = deref(doc, schemaIn);
   const type = typeOf(schema);
   if (type === "integer" || type === "number") {
-    return /^[+-]?(\d+(\.\d+)?|\.\d+)([eE][+-]?\d+)?$/.test(value) ? Number(value) : value;
+    if (!/^[+-]?(\d+(\.\d+)?|\.\d+)([eE][+-]?\d+)?$/.test(value)) return value;
+    const num = Number(value);
+    return Number.isFinite(num) ? num : value;
   }
   if (type === "boolean") return value === "true" ? true : value === "false" ? false : value;
   return value;
@@ -325,18 +327,26 @@ function coerceForm(doc: any, body: unknown, schemaIn: any, summary: ValidationS
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(body as Record<string, unknown>)) {
     const property = properties[key];
-    const propertyType = typeOf(deref(doc, property).node);
+    const propertyNode = deref(doc, property).node;
+    const propertyType = typeOf(propertyNode);
     if (propertyType === "object") {
       // Deep form bodies need a parser this tool does not ship; report the gap instead of a false pass.
       summary.skipped ??= "form-nesting";
       out[key] = value;
       continue;
     }
-    if (propertyType === "array" && typeof value === "string") {
-      out[key] = value.split(",").map(entry => coerceScalar(doc, entry.trim(), deref(doc, property).node?.items));
-      continue;
+    if (propertyType === "array") {
+      if (Array.isArray(value)) {
+        out[key] = value.map(entry => (typeof entry === "string" ? coerceScalar(doc, entry.trim(), propertyNode?.items) : entry));
+        continue;
+      }
+      if (typeof value === "string") {
+        out[key] = value.split(",").map(entry => coerceScalar(doc, entry.trim(), propertyNode?.items));
+        continue;
+      }
     }
-    out[key] = typeof value === "string" ? coerceScalar(doc, value, property) : value;
+    const scalar = Array.isArray(value) ? value[value.length - 1] : value;
+    out[key] = typeof scalar === "string" ? coerceScalar(doc, scalar, property) : scalar;
   }
   return out;
 }
@@ -603,26 +613,28 @@ export function createValidator(doc: any, specId: string, specVersion?: string):
     }
 
     if (plan.body) {
-      const actual = normaliseContentType(input.contentType);
-      const mediaKey = matchMediaType(Object.keys(plan.body.content), actual);
-      if (!mediaKey || !readableMediaType(actual)) {
-        summary.skipped ??= "unsupported-media-type";
-      } else if (input.bodyError) {
-        add(summary, { location: "body", message: input.bodyError, keyword: "parse" });
-      } else if (input.body === undefined) {
+      if (input.body === undefined && !input.bodyError) {
         if (plan.body.required) {
           add(summary, { location: "body", message: "must have a request body", keyword: "required" });
         }
       } else {
-        const schema = plan.body.content[mediaKey]?.schema;
-        const check = schema ? bodyCheck(op, mediaKey, schema) : undefined;
-        if (schema && !check) {
-          summary.skipped ??= "invalid-schema";
-        } else if (check) {
-          const form = (actual ?? mediaKey.split(";")[0].trim().toLowerCase()) === FORM_TYPE;
-          const value = form ? coerceForm(doc, input.body, schema, summary) : input.body;
-          for (const error of runCheck(check, value)) {
-            add(summary, issueFromError(error, "body"));
+        const actual = normaliseContentType(input.contentType);
+        const mediaKey = matchMediaType(Object.keys(plan.body.content), actual);
+        if (!mediaKey || !readableMediaType(actual)) {
+          summary.skipped ??= "unsupported-media-type";
+        } else if (input.bodyError) {
+          add(summary, { location: "body", message: input.bodyError, keyword: "parse" });
+        } else {
+          const schema = plan.body.content[mediaKey]?.schema;
+          const check = schema ? bodyCheck(op, mediaKey, schema) : undefined;
+          if (schema && !check) {
+            summary.skipped ??= "invalid-schema";
+          } else if (check) {
+            const form = (actual ?? mediaKey.split(";")[0].trim().toLowerCase()) === FORM_TYPE;
+            const value = form ? coerceForm(doc, input.body, schema, summary) : input.body;
+            for (const error of runCheck(check, value)) {
+              add(summary, issueFromError(error, "body"));
+            }
           }
         }
       }
