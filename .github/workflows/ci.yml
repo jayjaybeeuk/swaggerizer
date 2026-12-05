@@ -40,3 +40,17 @@ jobs:
 
       - name: Generated example is up to date with its specs
         run: node dist/cli.js diff --folder ./example_specs --output ./example_generated --fail-on any
+
+  actionlint:
+    name: Lint workflows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Lint GitHub Actions workflows
+        uses: docker://rhysd/actionlint:1.7.12
+        with:
+          args: -color
