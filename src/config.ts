@@ -123,10 +123,11 @@ export function isHandlerResult(value: unknown): value is HandlerResult {
 /** Finds the entry for an operation in a map keyed by operationId or `"METHOD /route"`. */
 export function lookupByOperation<T>(map: Record<string, T> | undefined, op: Pick<CatalogueOperation, "operationId" | "method" | "route">): T | undefined {
   if (!map) return undefined;
-  if (op.operationId && map[op.operationId] !== undefined) return map[op.operationId];
+  if (op.operationId && Object.hasOwn(map, op.operationId) && map[op.operationId] !== undefined) return map[op.operationId];
   const spaced = `${op.method.toUpperCase()} ${op.route}`;
-  if (map[spaced] !== undefined) return map[spaced];
-  return map[operationKey(op.method, op.route)];
+  if (Object.hasOwn(map, spaced) && map[spaced] !== undefined) return map[spaced];
+  const key = operationKey(op.method, op.route);
+  return Object.hasOwn(map, key) ? map[key] : undefined;
 }
 
 /** Keys in an overlay or handler map that match no operation (typos, removed operations). */
@@ -173,7 +174,7 @@ export function applyOverlays(operations: CatalogueOperation[], overlays: Scenar
           response.examples.push({ name: GENERATED, value: response.generated });
         }
       }
-      const overlayExamples = response.examples.filter(e => e.overlay);
+      const overlayExamples = response.examples.filter(e => e.overlay && e.name !== name);
       const rest = response.examples.filter(e => !e.overlay && e.name !== name);
       response.examples = [
         ...overlayExamples,

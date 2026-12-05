@@ -107,12 +107,14 @@ function variantLabel(v: Variant): string {
 function matchesShortcut(event: KeyboardEvent, shortcut: string): boolean {
   const parts = shortcut.toLowerCase().split("+").map(p => p.trim());
   const key = parts[parts.length - 1];
+  const eventKey = typeof event.key === "string" ? event.key.toLowerCase() : "";
+  const eventCode = typeof event.code === "string" ? event.code.toLowerCase() : "";
   return (
     event.altKey === parts.includes("alt") &&
     event.shiftKey === parts.includes("shift") &&
     (event.ctrlKey || false) === parts.includes("ctrl") &&
     (event.metaKey || false) === (parts.includes("meta") || parts.includes("cmd")) &&
-    (event.key.toLowerCase() === key || event.code.toLowerCase() === `key${key}`)
+    (eventKey === key || eventCode === `key${key}`)
   );
 }
 
@@ -168,10 +170,32 @@ export function mountDebugMenu(mocks: SwaggerizerMocks, options: DebugMenuOption
     if (op.mode === "custom") {
       const draft = editing.get(op.key) ?? {
         status: String(op.custom?.status ?? 200),
-        body: op.custom?.body === undefined ? "" : JSON.stringify(op.custom.body, null, 2)
+        body:
+          op.custom?.body === undefined
+            ? ""
+            : typeof op.custom.body === "string"
+              ? op.custom.body
+              : JSON.stringify(op.custom.body, null, 2)
       };
-      const status = el("input", { type: "number", min: "100", max: "599", value: draft.status, "aria-label": "Status", oninput: (e: Event) => editing.set(op.key, { ...draft, status: (e.target as HTMLInputElement).value }) });
-      const body = el("textarea", { spellcheck: "false", "aria-label": "Response body (JSON)", oninput: (e: Event) => { draft.body = (e.target as HTMLTextAreaElement).value; editing.set(op.key, draft); } });
+      const status = el("input", {
+        type: "number",
+        min: "100",
+        max: "599",
+        value: draft.status,
+        "aria-label": "Status",
+        oninput: (e: Event) => {
+          draft.status = (e.target as HTMLInputElement).value;
+          editing.set(op.key, draft);
+        }
+      });
+      const body = el("textarea", {
+        spellcheck: "false",
+        "aria-label": "Response body (JSON)",
+        oninput: (e: Event) => {
+          draft.body = (e.target as HTMLTextAreaElement).value;
+          editing.set(op.key, draft);
+        }
+      });
       body.value = draft.body;
       custom = el("div", { class: "custom" },
         el("div", { class: "row" }, el("span", { text: "Status" }), status,
@@ -249,10 +273,12 @@ export function mountDebugMenu(mocks: SwaggerizerMocks, options: DebugMenuOption
         el("div", { class: "search" }, search),
         list
       ));
-      requestAnimationFrame(() => {
-        const l = shadow.querySelector(".list") as HTMLElement | null;
-        if (l) l.scrollTop = scroll;
-      });
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => {
+          const l = shadow.querySelector(".list") as HTMLElement | null;
+          if (l) l.scrollTop = scroll;
+        });
+      }
     }
     root.replaceChildren(...children);
   }

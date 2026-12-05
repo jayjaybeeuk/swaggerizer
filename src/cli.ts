@@ -31,14 +31,16 @@ async function confirm(reports: ChangeReport[]): Promise<boolean> {
   }
 }
 
-async function configLoaded(file: string | undefined) {
+async function configLoaded(file: string | undefined, quiet = false) {
   const loaded = await loadConfig(file);
-  if (loaded && !process.env.SWAGGERIZER_QUIET) console.log(`Using ${path.relative(process.cwd(), loaded.file) || loaded.file}`);
+  if (loaded && !quiet && !process.env.SWAGGERIZER_QUIET) {
+    console.log(`Using ${path.relative(process.cwd(), loaded.file) || loaded.file}`);
+  }
   return loaded;
 }
 
-async function configFrom(file: string | undefined) {
-  return (await configLoaded(file))?.config;
+async function configFrom(file: string | undefined, quiet = false) {
+  return (await configLoaded(file, quiet))?.config;
 }
 
 function needSpecs(folder: unknown, config: SwaggerizerConfig | undefined) {
@@ -59,7 +61,8 @@ function headersFrom(flags: unknown): Record<string, string> | undefined {
   let headers: Record<string, string> = {};
   for (const h of (flags as string[] | undefined) ?? []) {
     const i = h.indexOf(":");
-    if (i > 0) headers = mergeHeaders(headers, { [h.slice(0, i).trim()]: h.slice(i + 1).trim() });
+    const name = i > 0 ? h.slice(0, i).trim() : "";
+    if (name) headers = mergeHeaders(headers, { [name]: h.slice(i + 1).trim() });
   }
   return Object.keys(headers).length ? headers : undefined;
 }
@@ -164,8 +167,7 @@ export async function run(argv = process.argv): Promise<void> {
           .option("json", { type: "boolean", default: false, describe: "print the reports as JSON" })
           .option("verbose", { type: "boolean", default: false }),
       async args => {
-        if (args.json) process.env.SWAGGERIZER_QUIET = "1";
-        const config = await configFrom(args.config);
+        const config = await configFrom(args.config, args.json);
         needSpecs(args.folder, config);
         const { reports } = await checkChanges(args.folder as string[] | undefined, args.output, config, headersFrom(args.header));
         if (args.json) console.log(JSON.stringify(reports, null, 2));

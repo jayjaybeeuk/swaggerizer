@@ -7,7 +7,13 @@
 export type Json = any;
 
 export function decodePointerSegment(segment: string): string {
-  return decodeURIComponent(segment).replace(/~1/g, "/").replace(/~0/g, "~");
+  let decoded = segment;
+  try {
+    decoded = decodeURIComponent(segment);
+  } catch {
+    // Keep malformed percent-encoding intact rather than crashing schema traversal.
+  }
+  return decoded.replace(/~1/g, "/").replace(/~0/g, "~");
 }
 
 /** Resolves an internal `#/a/b` reference against `doc`. Returns undefined for anything else. */
@@ -17,7 +23,9 @@ export function resolvePointer(doc: Json, ref: string): Json {
   let node = doc;
   for (const part of parts) {
     if (node === null || typeof node !== "object") return undefined;
-    node = node[decodePointerSegment(part)];
+    const key = decodePointerSegment(part);
+    if (!Object.hasOwn(node, key)) return undefined;
+    node = node[key];
   }
   return node;
 }
@@ -133,8 +141,11 @@ function sample(schemaIn: Json, ctx: SampleContext): Json {
       case "string": {
         if (schema.format && schema.format in FORMAT_SAMPLES) return FORMAT_SAMPLES[schema.format];
         const min = Number(schema.minLength) || 0;
-        const base = "string";
-        return min > base.length ? base.padEnd(min, "x") : base;
+        const max = typeof schema.maxLength === "number" && schema.maxLength >= 0 ? schema.maxLength : undefined;
+        let out = "string";
+        if (min > out.length) out = out.padEnd(min, "x");
+        if (max !== undefined && max < out.length) out = out.slice(0, max);
+        return out;
       }
       case "integer":
         return clampNumber(schema, 1, true);

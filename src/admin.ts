@@ -5,6 +5,7 @@
  *   POST {base}/api/select  form  method=get&route=/pets&code=500  (plain HTML <form>)
  */
 import type http from "node:http";
+import { decodeSegment } from "./config";
 import { createUiAssetServer, type UiAsset } from "./ui-assets";
 import type {
   OperationState,
@@ -50,6 +51,16 @@ function sendJson(res: http.ServerResponse, status: number, payload: unknown) {
 
 function blank(value: unknown): boolean {
   return value === undefined || value === null || value === "";
+}
+
+function isSafeRelativeRedirect(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.startsWith("/") &&
+    !value.startsWith("//") &&
+    !value.startsWith("/\\") &&
+    !/[\r\n]/.test(value)
+  );
 }
 
 /** MSW reports request summaries to the live log; keep only the fields the page renders. */
@@ -113,7 +124,7 @@ export function registerAdmin(ctx: AdminContext) {
     // Form posts from a plain HTML page can ask to be sent back somewhere afterwards.
     const finish = (payload: unknown) => {
       const redirect = (req.body && req.body.redirect) || query.get("redirect");
-      if (isForm && typeof redirect === "string" && redirect.startsWith("/")) {
+      if (isForm && isSafeRelativeRedirect(redirect)) {
         res.statusCode = 303;
         res.setHeader("Location", redirect);
         res.end();
@@ -205,9 +216,10 @@ export function registerAdmin(ctx: AdminContext) {
 
       const openapi = /^\/api\/openapi\/([^/]+?)(\.json)?$/.exec(path);
       if (method === "GET" && openapi) {
-        const doc = ctx.getSpecDocument(decodeURIComponent(openapi[1]));
+        const id = decodeSegment(openapi[1]);
+        const doc = ctx.getSpecDocument(id);
         if (!doc) {
-          sendJson(res, 404, { error: `No spec with id '${openapi[1]}' is loaded.` });
+          sendJson(res, 404, { error: `No spec with id '${id}' is loaded.` });
         } else {
           sendJson(res, 200, doc);
         }

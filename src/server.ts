@@ -156,7 +156,12 @@ export function parseRequestBody(raw: Buffer, contentType: string | undefined): 
   const text = raw.toString("utf8");
   if (!text.trim()) return {};
   if (contentType && /application\/x-www-form-urlencoded/i.test(contentType)) {
-    return Object.fromEntries(new URLSearchParams(text));
+    const out: Record<string, string | string[]> = {};
+    for (const [key, value] of new URLSearchParams(text)) {
+      const existing = out[key];
+      out[key] = existing === undefined ? value : Array.isArray(existing) ? [...existing, value] : [existing, value];
+    }
+    return out;
   }
   try {
     return JSON.parse(text);
@@ -207,6 +212,7 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
   let lastReload: string | undefined;
   let reloadChain: Promise<unknown> = Promise.resolve();
   const watchers: fs.FSWatcher[] = [];
+  const watchTimers = new Set<NodeJS.Timeout>();
   const servers = new Set<http.Server>();
   const specConfigs: Record<string, SpecConfig> = { ...(options.specConfigs || {}) };
   const store = new Map<string, unknown>();
@@ -512,11 +518,16 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
     try {
       const watcher = fs.watch(folder, (_event, filename) => {
         if (name && filename && filename !== name) return;
-        clearTimeout(timer);
+        if (timer) {
+          clearTimeout(timer);
+          watchTimers.delete(timer);
+        }
         timer = setTimeout(() => {
+          if (timer) watchTimers.delete(timer);
           log(silent, "Spec change detected – reloading");
           reload().catch(() => undefined);
         }, 200);
+        watchTimers.add(timer);
       });
       watchers.push(watcher);
     } catch {
@@ -793,9 +804,10 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
 
   function handler(req: http.IncomingMessage, res: http.ServerResponse, next?: () => void) {
     if (options.cors !== false) {
-      res.setHeader("Access-Control-Allow-Origin", (req.headers.origin as string) || "*");
+      const origin = req.headers.origin as string | undefined;
+      res.setHeader("Access-Control-Allow-Origin", origin || "*");
       res.setHeader("Vary", "Origin");
-      res.setHeader("Access-Control-Allow-Credentials", "true");
+      if (origin) res.setHeader("Access-Control-Allow-Credentials", "true");
       res.setHeader("Access-Control-Expose-Headers", "X-Swaggerizer-Scenario, X-Swaggerizer-Proxied, X-Swaggerizer-Validation");
       if (req.method === "OPTIONS" && req.headers["access-control-request-method"]) {
         res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS");
@@ -866,6 +878,8 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
   }
 
   async function close() {
+    for (const timer of watchTimers) clearTimeout(timer);
+    watchTimers.clear();
     for (const w of watchers.splice(0)) w.close();
     await Promise.all(
       [...servers].map(s => new Promise<void>(resolve => {

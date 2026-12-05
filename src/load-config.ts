@@ -21,15 +21,41 @@ export function findConfigFile(cwd = process.cwd()): string | undefined {
 
 /** Strips // and /* *\/ comments and trailing commas outside strings, so tsconfig files parse as JSON. */
 export function parseJsonc(text: string): any {
-  let out = "";
+  let noComments = "";
   let inString = false;
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
     const next = text[i + 1];
     if (inString) {
+      noComments += c;
+      if (c === "\\") {
+        noComments += next ?? "";
+        i++;
+      } else if (c === '"') inString = false;
+      continue;
+    }
+    if (c === '"') {
+      inString = true;
+      noComments += c;
+    } else if (c === "/" && next === "/") {
+      while (i < text.length && text[i] !== "\n") i++;
+      noComments += "\n";
+    } else if (c === "/" && next === "*") {
+      i += 2;
+      while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) i++;
+      i++;
+    } else {
+      noComments += c;
+    }
+  }
+  let out = "";
+  inString = false;
+  for (let i = 0; i < noComments.length; i++) {
+    const c = noComments[i];
+    if (inString) {
       out += c;
       if (c === "\\") {
-        out += next ?? "";
+        out += noComments[i + 1] ?? "";
         i++;
       } else if (c === '"') inString = false;
       continue;
@@ -37,18 +63,15 @@ export function parseJsonc(text: string): any {
     if (c === '"') {
       inString = true;
       out += c;
-    } else if (c === "/" && next === "/") {
-      while (i < text.length && text[i] !== "\n") i++;
-      out += "\n";
-    } else if (c === "/" && next === "*") {
-      i += 2;
-      while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) i++;
-      i++;
+    } else if (c === ",") {
+      let j = i + 1;
+      while (j < noComments.length && /\s/.test(noComments[j])) j++;
+      if (noComments[j] !== "}" && noComments[j] !== "]") out += c;
     } else {
       out += c;
     }
   }
-  return JSON.parse(out.replace(/,(\s*[}\]])/g, "$1"));
+  return JSON.parse(out);
 }
 
 /**
@@ -103,13 +126,16 @@ export async function loadConfig(file?: string, cwd = process.cwd()): Promise<{ 
     config = mod?.default ?? mod;
   }
 
-  if (!config || typeof config !== "object" || !config.specs || typeof config.specs !== "object") {
+  if (!isPlainObject(config) || !isPlainObject(config.specs)) {
     throw new Error(`${configFile} must export a config with a \`specs\` object (use defineConfig).`);
   }
   // Paths in the config are relative to the config file, not the shell.
   const dir = path.dirname(configFile);
   const rel = (p?: string) => (p && !/^https?:\/\//i.test(p) ? path.resolve(dir, p) : p);
   for (const [id, spec] of Object.entries<any>(config.specs)) {
+    if (!isPlainObject(spec)) {
+      throw new Error(`${configFile}: specs.${id} must be an object.`);
+    }
     spec.file = rel(spec.file);
     if (!spec.file && spec.source) {
       for (const ext of ["json", "yaml", "yml"]) {
