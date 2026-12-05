@@ -233,20 +233,46 @@ function coerceParam(doc: any, param: ParamPlan, raw: string | string[], summary
   }
   if (type === "object") {
     if (Array.isArray(raw)) return raw;
-    if (isSpreadObject(param, type)) {
+    if (
+      isSpreadObject(param, type) ||
+      (param.style !== "simple" && param.style !== "form") ||
+      (param.style === "form" && param.explode)
+    ) {
       summary.skipped ??= "object-style";
       return SKIP;
     }
-    const out: Record<string, unknown> = {};
-    for (const pair of String(raw).split(",")) {
-      if (pair === "") continue;
-      const at = pair.indexOf(":");
-      if (at < 0) {
-        out[pair.trim()] = true;
-      } else {
+    const out: Record<string, unknown> = Object.create(null);
+    const propertySchema = (key: string) =>
+      schema?.properties && Object.hasOwn(schema.properties, key) ? schema.properties[key] : schema?.additionalProperties;
+    if (param.style === "simple" && param.explode) {
+      for (const pair of String(raw).split(",")) {
+        if (pair === "") continue;
+        const at = pair.indexOf("=");
+        if (at < 0) {
+          add(summary, {
+            location: `${param.in}.${param.name}`,
+            message: "must be formatted as key=value pairs",
+            keyword: "parse"
+          });
+          return SKIP;
+        }
         const key = pair.slice(0, at).trim();
-        out[key] = coerceScalar(doc, pair.slice(at + 1).trim(), schema?.properties?.[key] ?? schema?.additionalProperties);
+        out[key] = coerceScalar(doc, pair.slice(at + 1).trim(), propertySchema(key));
       }
+      return out;
+    }
+    const parts = String(raw).split(",");
+    if (parts.length % 2 !== 0) {
+      add(summary, {
+        location: `${param.in}.${param.name}`,
+        message: "must contain comma-separated key,value pairs",
+        keyword: "parse"
+      });
+      return SKIP;
+    }
+    for (let i = 0; i < parts.length; i += 2) {
+      const key = parts[i].trim();
+      out[key] = coerceScalar(doc, parts[i + 1].trim(), propertySchema(key));
     }
     return out;
   }
