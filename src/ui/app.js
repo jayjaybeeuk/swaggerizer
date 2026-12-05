@@ -756,12 +756,15 @@
       // Request ids restart at 1 when the server does. The epoch names this process's log, so a
       // restart is noticed even when the new run has already logged more requests than our cursor.
       if (res.epoch && res.epoch !== ui.logEpoch) {
+        var hadEpoch = ui.logEpoch !== null;
         ui.logEpoch = res.epoch;
-        ui.logSince = 0;
-        ui.logClearedAt = 0;
-        ui.logEntries = [];
-        ui.freshLogIds.clear();
-        return pollLog();
+        if (hadEpoch && ui.logSince > 0) {
+          ui.logSince = 0;
+          ui.logClearedAt = 0;
+          ui.logEntries = [];
+          ui.freshLogIds.clear();
+          return pollLog();
+        }
       }
       if (!entries.length) return;
       // Older servers send no epoch: fall back to ids that are behind the cursor.
