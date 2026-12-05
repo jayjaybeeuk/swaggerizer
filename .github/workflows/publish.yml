@@ -139,7 +139,7 @@ jobs:
             exit 0
           fi
           version="${tag#v}"
-          for attempt in 1 2 3 4 5; do
+          for _ in 1 2 3 4 5; do
             if npm view "swaggerizer@${version}" version >/dev/null 2>&1; then
               echo "swaggerizer@${version} is on npm (${tag})."
               exit 0
