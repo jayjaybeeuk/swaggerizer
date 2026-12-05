@@ -1,4 +1,4 @@
-import { defineConfig } from "../../../src/config";
+import { defineConfig } from "swaggerizer/config";
 import { rewardsEmpty, rewardsPopulated } from "@example/fixtures/rewards";
 
 export default defineConfig({

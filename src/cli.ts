@@ -197,12 +197,18 @@ export async function run(argv = process.argv): Promise<void> {
       }
     )
     .strict()
+    .exitProcess(false)
+    .fail((msg, err) => {
+      throw err ?? new Error(msg);
+    })
     .showHelpOnFail(false)
     .help()
     .parseAsync();
 }
 
-run().catch((err: unknown) => {
-  console.error(err instanceof Error ? err.message : err);
-  process.exit(1);
-});
+if (typeof require !== "undefined" && typeof module !== "undefined" && require.main === module) {
+  run().catch((err: unknown) => {
+    console.error(err instanceof Error ? err.message : err);
+    process.exit(1);
+  });
+}
