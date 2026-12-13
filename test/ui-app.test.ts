@@ -74,7 +74,9 @@ class MockElement {
 
   replaceChildren(...nodes: any[]) {
     this.children = [];
-    for (const n of nodes) if (n !== null && n !== undefined) this.appendChild(n);
+    for (const n of nodes) {
+      this.appendChild(n instanceof MockElement ? n : { text: String(n) });
+    }
   }
 
   remove() {
@@ -556,5 +558,92 @@ describe("admin UI (src/ui/app.js)", () => {
     for (const fn of docListeners.get("visibilitychange") ?? []) fn({});
     await flush();
     for (const fn of timeouts) fn();
+  });
+
+  test("omits validation and breaking-change stats without rendering literal 'null' (#67)", async () => {
+    const state = makeState();
+    state.changes = [];
+    state.validation = { mode: "off", perSpec: {}, operations: [] };
+
+    const elements = new Map<string, MockElement>();
+    for (const id of [
+      "stats",
+      "conn",
+      "spec-list",
+      "method-filters",
+      "filter-text",
+      "filter-modified",
+      "content",
+      "log",
+      "log-empty",
+      "toasts",
+      "reload-btn",
+      "reset-all-btn",
+      "clear-log-btn"
+    ]) {
+      elements.set(id, new MockElement("div", id));
+    }
+    const connText = new MockElement("span");
+    connText.className = "conn-text";
+    elements.get("conn")!.appendChild(connText);
+
+    const meta = new MockElement("meta");
+    meta.content = "/swaggerizer";
+    const document = {
+      body: new MockElement("body"),
+      activeElement: null,
+      hidden: false,
+      getElementById: (id: string) => elements.get(id) ?? null,
+      querySelector: (sel: string) => (sel.includes("swaggerizer-base") ? meta : null),
+      createElement: (tag: string) => new MockElement(tag),
+      createTextNode: (text: string) => ({ text }),
+      addEventListener() {},
+      execCommand: () => true
+    };
+    const fetch = async (url: string) => {
+      if (url.endsWith("/api/state")) {
+        return { ok: true, status: 200, json: async () => state, text: async () => JSON.stringify(state) };
+      }
+      if (url.includes("/api/log")) {
+        return { ok: true, status: 200, json: async () => ({ epoch: "e1", entries: [] }), text: async () => "" };
+      }
+      return { ok: true, status: 200, json: async () => ({}), text: async () => "" };
+    };
+
+    vm.runInNewContext(appJsSource, {
+      document,
+      window: { location: { origin: "http://localhost:8080" } },
+      location: { origin: "http://localhost:8080" },
+      navigator: {},
+      fetch,
+      setTimeout: () => 1,
+      setInterval: () => 1,
+      clearTimeout() {},
+      clearInterval() {},
+      URLSearchParams,
+      Date,
+      JSON,
+      Object,
+      Array,
+      Set,
+      Map,
+      RegExp,
+      Number,
+      String,
+      Boolean,
+      Math,
+      Error,
+      encodeURIComponent,
+      decodeURIComponent
+    });
+
+    await flush();
+
+    const statsEl = elements.get("stats")!;
+    assert.equal(statsEl.children.length, 3);
+    assert.doesNotMatch(statsEl.textAll(), /\bnull\b/);
+    assert.match(statsEl.textAll(), /specs on/);
+    assert.match(statsEl.textAll(), /endpoints served/);
+    assert.match(statsEl.textAll(), /switched/);
   });
 });
