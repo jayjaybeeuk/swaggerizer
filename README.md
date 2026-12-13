@@ -2,7 +2,7 @@
 
 Turn an OpenAPI or Swagger spec into a mock API whose responses you can switch while it runs, plus a typed client and MSW mocks for your frontend. It's the OpenAPI sibling of [ramlizer](https://github.com/jayjaybeeuk/ramlizer).
 
-**New here?** Start with [Your first five minutes](#your-first-five-minutes): one small spec, one command, and every feature you'll use day to day.
+**New here?** Start with [Your first five minutes](#your-first-five-minutes): one small spec, one command, and every feature you'll use day to day — or explore the standalone Vite + React example in [**swaggerizer-demo**](https://github.com/jayjaybeeuk/swaggerizer-demo).
 
 #### Contents
 
@@ -11,7 +11,7 @@ Turn an OpenAPI or Swagger spec into a mock API whose responses you can switch w
 - [Scenarios](#scenarios) · [The admin page](#the-admin-page) · [Generated code](#generated-code) · [Config file](#config-file)
 - [Contract-change warnings](#contract-change-warnings) · [Request validation](#request-validation)
 - Reference: [CLI](#cli) · [Request headers](#request-headers) · [Admin API](#admin-api) · [Programmatic use](#programmatic-use) · [Spec support](#spec-support)
-- [Trying the bundled examples](#trying-the-bundled-examples)
+- [Examples](#examples) · [Trying the bundled examples](#trying-the-bundled-examples)
 
 ## What?
 
@@ -527,7 +527,17 @@ reports.forEach(r => console.log(formatReport(r)));
 - Requests are matched with or without the base path from `servers` and through any configured aliases. Static routes beat templated ones (`/users/me` before `/users/{id}`).
 - Wildcard media types such as springdoc's `*/*` are served as `application/json`.
 
-## Trying the bundled examples
+## Examples
+
+### Full Vite + React demo ([swaggerizer-demo](https://github.com/jayjaybeeuk/swaggerizer-demo))
+
+See [**jayjaybeeuk/swaggerizer-demo**](https://github.com/jayjaybeeuk/swaggerizer-demo) for a complete, ready-to-run Vite + React + TypeScript project that consumes `swaggerizer` from npm:
+
+- **Separate offline API (`api/`) and frontend (`web/`):** keeps the OpenAPI spec, Swaggerizer config, and mock server cleanly separated from the web app.
+- **Online, offline localhost, and in-browser MSW modes:** switch between a live online API, the local Swaggerizer mock server (`http://localhost:8080` + Admin UI), and 100% offline browser MSW mocks with the floating Debug Menu (`Alt+Shift+S`).
+- **Contract-change detection:** includes a candidate spec to try `swaggerizer diff` before regenerating.
+
+### Trying the bundled examples
 
 The repository has example specs, generated code and a browser demo. They aren't part of the npm package, so clone the repository to run them:
 
