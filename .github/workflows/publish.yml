@@ -109,6 +109,7 @@ jobs:
             {
               printf '%s\n' "$marker"
               printf '### Release preview\n\n'
+              # shellcheck disable=SC2016
               printf 'Merging this PR would publish **`v%s`**.\n' "$version"
               if [ -n "${notes//[[:space:]]/}" ]; then
                 printf '\n<details>\n<summary>Release notes</summary>\n\n%s\n\n</details>\n' "$notes"

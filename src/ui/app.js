@@ -282,13 +282,18 @@
     var showMode = mode !== "off" || specModes.some(function (m) { return m !== "off"; });
     var modeTitle = "Requests are checked against the spec: off, warn or enforce" +
       Object.keys(perSpec).map(function (id) { return "\n" + id + ": " + perSpec[id]; }).join("");
-    el.stats.replaceChildren(
+    var stats = [
       h("span", null, h("strong", { text: String(enabled) }), " / " + specs.length + " specs on"),
       h("span", null, h("strong", { text: String(active.length) }), " endpoints served"),
-      h("span", null, h("strong", { text: String(changed) }), " switched"),
-      showMode ? h("span", { title: modeTitle }, "validation ", h("strong", { text: mode + (specModes.length ? " +" + specModes.length : "") })) : null,
-      breaking ? h("span", { class: "status-5" }, h("strong", { text: String(breaking) }), " breaking change" + (breaking === 1 ? "" : "s")) : null
-    );
+      h("span", null, h("strong", { text: String(changed) }), " switched")
+    ];
+    if (showMode) {
+      stats.push(h("span", { title: modeTitle }, "validation ", h("strong", { text: mode + (specModes.length ? " +" + specModes.length : "") })));
+    }
+    if (breaking) {
+      stats.push(h("span", { class: "status-5" }, h("strong", { text: String(breaking) }), " breaking change" + (breaking === 1 ? "" : "s")));
+    }
+    el.stats.replaceChildren.apply(el.stats, stats);
   }
 
   function renderSpecs() {
