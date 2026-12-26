@@ -84,6 +84,8 @@ export interface SwaggerizerConfig {
   port?: number;
   host?: string;
   endpoint?: string;
+  /** Extra origins or hostnames allowed to call the admin API (loopback ones always are). */
+  allowOrigins?: string[];
   /** Default latency for every operation, in ms. */
   delay?: number;
   /** Request headers for every spec URL (a spec's own `headers` win, and `-H` on the command line wins over both). */

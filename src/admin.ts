@@ -108,6 +108,30 @@ export function toSelection(raw: Record<string, any>): ScenarioSelection {
   return selection;
 }
 
+const escapeHtml = (value: string) =>
+  value.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+
+/**
+ * Stands in for a `select` or `reset` link that the browser cannot show was meant: the button posts
+ * the same values from this page. No script, and it cannot be framed, so only a real click applies it.
+ */
+export function sendConfirmation(res: http.ServerResponse, action: string, query: URLSearchParams) {
+  const fields = [...query];
+  const rows = fields.map(([name, value]) => `<li><b>${escapeHtml(name)}</b>: <code>${escapeHtml(value)}</code></li>`).join("");
+  const inputs = fields.map(([name, value]) => `<input type="hidden" name="${escapeHtml(name)}" value="${escapeHtml(value)}">`).join("");
+  res.statusCode = 200;
+  res.setHeader("Content-Type", "text/html; charset=utf-8");
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Content-Security-Policy", "default-src 'none'; form-action 'self'; frame-ancestors 'none'");
+  res.end(
+    `<!doctype html><meta charset="utf-8"><title>swaggerizer: confirm</title><h1>Change the mock?</h1>` +
+      `<p>A link asked swaggerizer to ${action.endsWith("reset") ? "reset" : "switch"} mock responses. Continue only if you expected this.</p>` +
+      `<ul>${rows || "<li>Every operation</li>"}</ul>` +
+      `<form method="post" action="${escapeHtml(action)}">${inputs}<button type="submit">Apply</button></form>`
+  );
+}
+
 export function registerAdmin(ctx: AdminContext) {
   const assets = createUiAssetServer(ctx.basePath);
   const assetFor: Record<string, UiAsset> = {

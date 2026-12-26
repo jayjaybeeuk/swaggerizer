@@ -149,6 +149,7 @@ export function createSwaggerizerMocks(options: SwaggerizerMswOptions = {}): Swa
   let lastSync = 0;
   let syncing: Promise<void> | null = null;
   let remoteStates: OperationState[] | null = null;
+  let warnedUnreachable = false;
 
   const notify = () => listeners.forEach(fn => {
     try {
@@ -214,9 +215,14 @@ export function createSwaggerizerMocks(options: SwaggerizerMswOptions = {}): Swa
           lastSync = Date.now();
           if (JSON.stringify(remoteStates) !== before) notify();
         })
-        .catch(() => {
+        .catch(err => {
           // Server unreachable: keep serving the last known (or local default) choices.
           lastSync = Date.now();
+          if (!warnedUnreachable) {
+            warnedUnreachable = true;
+            // A browser cannot read a refusal, so name that cause too.
+            console.warn(`[swaggerizer] Could not sync with ${server}: ${err?.message ?? err}. Is it running, and is this app's origin allowed (--allow-origin)?`);
+          }
         })
         .finally(() => {
           syncing = null;
