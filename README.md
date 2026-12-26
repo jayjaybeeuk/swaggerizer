@@ -228,13 +228,17 @@ Without extra settings, the admin page and API answer:
 
 - the admin page itself, and tools that send no `Origin` (curl, tests, MSW in Node);
 - apps on `localhost`, `*.localhost`, `127.0.0.1` or `[::1]`, on any port;
-- links you open from another site in your browser.
+- links followed from another site, after you press **Apply** on a confirmation page.
 
 The server must also be addressed as `localhost` or by IP address, which stops a hostile domain being pointed at your machine. Anything else gets a `403`. To allow it, repeat `--allow-origin` (or set `allowOrigins` in the config file):
 
 ```bash
 swaggerizer serve --folder ./specs --allow-origin https://app.example.test --allow-origin devbox
 ```
+
+The same confirmation page appears for `select` and `reset` links in a browser that reaches the server over plain HTTP at a network address, because the browser doesn't say where the request came from.
+
+Common cases that need the flag: an app opened on a phone or another machine (`--allow-origin http://192.168.1.5:5173`), and a container calling `host.docker.internal`. A form on a `file://` page sends no usable origin and only works with `'*'`.
 
 An origin (`https://app.example.test`) must match exactly. A hostname (`devbox`, a Docker service name, your machine's `.local` name) matches any scheme and port. `'*'` turns the checks off. These checks don't apply to the mock routes, which answer every origin.
 

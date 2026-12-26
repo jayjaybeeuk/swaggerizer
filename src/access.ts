@@ -27,9 +27,25 @@ function parse(value: string): URL | undefined {
 
 const trimDot = (hostname: string) => hostname.replace(/\.$/, "");
 
+/** `URL.origin` is "null" for schemes such as `chrome-extension:`, which would make them all equal. */
+const originKey = (url: URL) => (url.origin === "null" ? `${url.protocol}//${url.host}` : url.origin);
+
+const HINT = " To allow it, start swaggerizer with --allow-origin.";
+
+/** HTTP/2 sends `:authority` in place of `Host`. */
+function authorityOf(headers: IncomingHttpHeaders): string | undefined {
+  const value = headers[":authority"] ?? headers.host;
+  return typeof value === "string" ? value : undefined;
+}
+
 export interface AdminAccess {
   /** Why a request is refused, or undefined when it may proceed. */
   refusal: (method: string, headers: IncomingHttpHeaders) => string | undefined;
+  /**
+   * True when a GET that changes something may not have been meant: a browser followed a link from
+   * another site, or did not say where the request came from. The user is asked first.
+   */
+  unconfirmed: (headers: IncomingHttpHeaders) => boolean;
 }
 
 /**
@@ -37,6 +53,7 @@ export interface AdminAccess {
  * (`devbox`, any scheme and port) or `*`, which turns the checks off.
  */
 export function createAdminAccess(allow: string[] = []): AdminAccess {
+  if (!Array.isArray(allow)) throw new Error("allowOrigins must be an array of origins or hostnames.");
   const origins = new Set<string>();
   const trustedOriginHosts = new Set<string>();
   /** Names the server may be addressed by. */
@@ -45,10 +62,12 @@ export function createAdminAccess(allow: string[] = []): AdminAccess {
     const entry = raw.trim();
     if (!entry || entry === "*") continue;
     const isOrigin = entry.includes("://");
-    const url = parse(isOrigin ? entry : `http://${entry}`);
+    // A port or wildcard in a bare hostname would be dropped or never match, so say so instead.
+    const unusable = entry.includes("*") || (!isOrigin && /(^[^:]+|\]):\d+$/.test(entry));
+    const url = unusable ? undefined : parse(isOrigin ? entry : `http://${entry}`);
     if (!url) throw new Error(`Invalid allowed origin '${raw}': expected an origin such as http://devbox:3000, a hostname or '*'.`);
     serverHosts.add(trimDot(url.hostname));
-    if (isOrigin) origins.add(url.origin);
+    if (isOrigin) origins.add(originKey(url));
     else trustedOriginHosts.add(trimDot(url.hostname));
   }
   const anything = allow.some(entry => entry.trim() === "*");
@@ -58,11 +77,12 @@ export function createAdminAccess(allow: string[] = []): AdminAccess {
 
     // A DNS name can be re-pointed at this machine, which makes a hostile page "same-origin". An IP
     // address cannot, so those are fine; any other name has to be listed.
-    const host = headers.host ? parse(`http://${headers.host}`) : undefined;
-    if (headers.host) {
+    const authority = authorityOf(headers);
+    const host = authority ? parse(`http://${authority}`) : undefined;
+    if (authority) {
       const name = host && trimDot(host.hostname);
       if (!name || !(isLoopback(name) || isIP(name.replace(/^\[|\]$/g, "")) || serverHosts.has(name))) {
-        return `Host '${headers.host}' is not allowed.`;
+        return `Host '${authority}' is not allowed.${HINT}`;
       }
     }
 
@@ -74,9 +94,9 @@ export function createAdminAccess(allow: string[] = []): AdminAccess {
         // The admin page itself: same host and port, whatever scheme a TLS proxy put in front.
         (url.host === host?.host ||
           isLoopback(trimDot(url.hostname)) ||
-          origins.has(url.origin) ||
+          origins.has(originKey(url)) ||
           trustedOriginHosts.has(trimDot(url.hostname)));
-      return allowed ? undefined : `Origin '${origin}' is not allowed.`;
+      return allowed ? undefined : `Origin '${origin}' is not allowed.${HINT}`;
     }
 
     // `<img>`, `<script>` and iframes send no Origin, but browsers mark them as cross-site. A link
@@ -86,5 +106,14 @@ export function createAdminAccess(allow: string[] = []): AdminAccess {
     return undefined;
   }
 
-  return { refusal };
+  function unconfirmed(headers: IncomingHttpHeaders): boolean {
+    if (anything || headers.origin !== undefined) return false;
+    const site = headers["sec-fetch-site"];
+    if (site !== undefined) return site === "cross-site";
+    // Browsers leave Sec-Fetch out on plain HTTP away from localhost. curl and test runners are not
+    // browsers, so they are not asked.
+    return String(headers["user-agent"] ?? "").startsWith("Mozilla/");
+  }
+
+  return { refusal, unconfirmed };
 }

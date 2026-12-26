@@ -3,7 +3,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { createAdminAccess } from "./access";
-import { registerAdmin, type AdminRequest } from "./admin";
+import { registerAdmin, sendConfirmation, type AdminRequest } from "./admin";
 import { diffContracts, type Contract } from "./contract";
 import {
   applySelection,
@@ -202,7 +202,7 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
   const silent = Boolean(options.silent);
   const endpoint = (options.endpoint || "swaggerizer").replace(/^\/+|\/+$/g, "") || "swaggerizer";
   const basePath = `/${endpoint}`;
-  const access = createAdminAccess(options.allowOrigins);
+  let access = createAdminAccess(options.allowOrigins);
   const refused = new Set<string>();
 
   const specs = new Map<string, SpecRecord>();
@@ -562,6 +562,7 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
 
   async function loadConfig(config: SwaggerizerConfig): Promise<SwaggerizerState> {
     configHeaders = { ...(config.headers || {}) };
+    access = createAdminAccess(options.allowOrigins ?? config.allowOrigins);
     for (const [id, spec] of Object.entries(config.specs || {})) {
       specConfigs[id] = spec;
       const local = spec.file ? path.resolve(spec.file) : undefined;
@@ -820,9 +821,9 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
       // Say how to fix it, once per cause, without letting a caller flood the terminal or memory.
       if (refused.size < 20 && !refused.has(refusal)) {
         refused.add(refusal);
-        log(silent, `Refused an admin request. ${refusal} If you trust it, add it with --allow-origin.`);
+        log(silent, `Refused an admin request. ${refusal}`);
       }
-      sendJson(res, 403, { error: `${refusal} Start swaggerizer with --allow-origin to allow it.` });
+      sendJson(res, 403, { error: refusal });
       return;
     }
 
@@ -844,6 +845,11 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
 
     (async () => {
       if (isAdmin) {
+        const changes = [`${basePath}/api/select`, `${basePath}/api/reset`].includes(url.pathname);
+        if (changes && req.method === "GET" && access.unconfirmed(req.headers)) {
+          sendConfirmation(res, url.pathname, url.searchParams);
+          return;
+        }
         let body: any = {};
         if (req.method === "POST" || req.method === "PUT") {
           body = parseRequestBody(await readBody(req), req.headers["content-type"]);
