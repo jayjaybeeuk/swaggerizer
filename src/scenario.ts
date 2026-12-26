@@ -107,15 +107,34 @@ export function buildOperationStates(specs: PlannerSpec[], scenarios: ScenarioMa
   return states;
 }
 
+/** The mode an operation is in when nothing has been chosen for it. */
+export function defaultModeOf(op: { defaultMode?: ScenarioMode }): ScenarioMode {
+  return op.defaultMode ?? "mock";
+}
+
+/**
+ * Whether a custom handler may answer: the operation serves its default spec response. That is
+ * also true of an operation that starts as "proxy" once it is switched to its default response.
+ */
+export function servesDefaultResponse(state: OperationState): boolean {
+  if (state.mode !== "mock") return false;
+  if (!state.modified) return true;
+  return (
+    defaultModeOf(state) !== "mock" &&
+    state.selectedCode === state.defaultCode &&
+    state.selectedExample === effectiveExample(state, state.defaultCode, state.defaultExample)
+  );
+}
+
 export function stateOf(op: CatalogueOperation, scenario: Scenario = {}, options: PlannerOptions = {}): OperationState {
   const response = scenario.code ? findResponse(op, scenario.code) : undefined;
   const selectedCode = response ? response.code : op.defaultCode;
   const selectedExample = effectiveExample(op, selectedCode, scenario.example);
-  const mode: ScenarioMode = scenario.mode && MODES.includes(scenario.mode) ? scenario.mode : "mock";
+  const mode: ScenarioMode = scenario.mode && MODES.includes(scenario.mode) ? scenario.mode : defaultModeOf(op);
   const defaultDelay = Math.max(0, Number(options.defaultDelay) || 0);
   const delay = scenario.delay === undefined ? defaultDelay : Math.max(0, Number(scenario.delay) || 0);
   const modified =
-    mode !== "mock" ||
+    mode !== defaultModeOf(op) ||
     delay !== defaultDelay ||
     selectedCode !== op.defaultCode ||
     selectedExample !== effectiveExample(op, op.defaultCode, op.defaultExample);
@@ -238,7 +257,7 @@ export function applySelection(op: CatalogueOperation, selection: Partial<Scenar
     next.delay = Math.round(delay);
   }
 
-  if (next.mode === "mock") delete next.mode;
+  if (next.mode === defaultModeOf(op)) delete next.mode;
   // An explicit 0 is kept: it overrides a server-wide default delay.
   if (next.delay === undefined) delete next.delay;
   return next;
@@ -320,7 +339,7 @@ export function scenarioFromState(op: OperationState): Scenario {
   return {
     code: op.selectedCode,
     example: op.selectedExample,
-    ...(op.mode !== "mock" ? { mode: op.mode } : {}),
+    ...(op.mode !== defaultModeOf(op) ? { mode: op.mode } : {}),
     ...(op.custom ? { custom: op.custom } : {}),
     delay: op.delay
   };
@@ -418,6 +437,13 @@ export function matchOperation<T extends Routable>(
   return candidatePaths(pathname, basePaths, aliases)
     .map(path => candidates.find(op => compileRoute(op.route).regex.test(path)))
     .find(Boolean);
+}
+
+/** True when `a` should win over `b` for a path both match: more static segments, then fewer parameters. */
+export function isMoreSpecific(a: string, b: string): boolean {
+  const ra = compileRoute(a);
+  const rb = compileRoute(b);
+  return ra.statics > rb.statics || (ra.statics === rb.statics && ra.params < rb.params);
 }
 
 /** Replaces a matching alias prefix: `/online-banking/bff/v4/x` with `{ "/online-banking/bff/v4/": "/v4/online-banking/" }` → `/v4/online-banking/x`. */

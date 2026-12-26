@@ -91,6 +91,8 @@ export interface CatalogueOperation {
   responses: CatalogueResponse[];
   defaultCode: string;
   defaultExample: string;
+  /** Mode the operation starts in and returns to on reset (from `defaults`). Unset means "mock". */
+  defaultMode?: ScenarioMode;
 }
 
 export interface OperationState extends CatalogueOperation {
@@ -122,6 +124,8 @@ export interface SwaggerizerManifest {
   /** Path prefixes taken from `servers` (e.g. `/v1`); requests may arrive with or without them. */
   basePaths: string[];
   operations: CatalogueOperation[];
+  /** Operations left out by `include` / `exclude`; their requests are not mocked. */
+  removed?: Array<{ method: HttpMethod; route: string }>;
   /** Scenario defaults saved from the admin page when the code was generated. */
   scenarios?: ScenarioMap;
   /** Request path prefixes that are rewritten before matching, e.g. `{ "/bff/v4/": "/v4/" }`. */

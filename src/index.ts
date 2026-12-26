@@ -1,6 +1,12 @@
 /* swaggerizer — mock server, admin API, orval code generation and contract change detection. */
 export * from "./types";
-export { createSwaggerizer, startSwaggerizer, type Swaggerizer, type SwaggerizerOptions } from "./server";
+export {
+  createSwaggerizer,
+  createSwaggerizerFromConfig,
+  startSwaggerizer,
+  type Swaggerizer,
+  type SwaggerizerOptions
+} from "./server";
 export { generate, checkChanges, findMockAggregate, type GenerateOptions, type GenerateResult } from "./generate";
 export {
   buildContract,
@@ -42,6 +48,7 @@ export {
 } from "./validate";
 export { CONTRACT_FILE, WRAPPER_FILE, outputDirs } from "./paths";
 export * from "./config";
+export type { OperationFilter, RemovedOperation } from "./filter";
 export { loadConfig, findConfigFile, aliasesFromTsconfig } from "./load-config";
 export { pull, type PullOptions, type PullResult } from "./pull";
 export { resolveTargets, moveMocks, type SpecTarget } from "./generate";

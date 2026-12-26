@@ -4,7 +4,7 @@ import yargs from "yargs";
 import { hideBin } from "yargs/helpers";
 import { checkChanges, generate } from "./generate";
 import { exceedsThreshold, formatReport, type FailOn } from "./contract";
-import { startSwaggerizer } from "./server";
+import { optionsFromConfig, startSwaggerizer } from "./server";
 import type { ChangeReport } from "./types";
 import type { SwaggerizerConfig } from "./config";
 import { loadConfig } from "./load-config";
@@ -101,21 +101,22 @@ export async function run(argv = process.argv): Promise<void> {
       async args => {
         const config = await configFrom(args.config);
         needSpecs(args.folder, config);
+        const fromConfig = config ? optionsFromConfig(config) : {};
         await startSwaggerizer({
           config,
           specs: args.folder as string[] | undefined,
           headers: headersFrom(args.header),
           port: args.port ?? config?.port ?? 8080,
           host: args.host ?? config?.host,
-          endpoint: args.endpoint ?? config?.endpoint,
-          allowOrigins: (args["allow-origin"] as string[] | undefined) ?? config?.allowOrigins,
+          endpoint: args.endpoint ?? fromConfig.endpoint,
+          allowOrigins: (args["allow-origin"] as string[] | undefined) ?? fromConfig.allowOrigins,
           ui: args.ui,
           proxy: args.proxy,
-          delay: args.delay ?? config?.delay,
-          fallback: args.fallback ?? config?.fallback,
-          validate: (args.validate as (typeof VALIDATE_MODES)[number] | undefined) ?? config?.validate,
-          stateFile: args["state-file"] ?? config?.stateFile,
-          generated: args.generated ?? config?.output,
+          delay: args.delay ?? fromConfig.delay,
+          fallback: args.fallback ?? fromConfig.fallback,
+          validate: (args.validate as (typeof VALIDATE_MODES)[number] | undefined) ?? fromConfig.validate,
+          stateFile: args["state-file"] ?? fromConfig.stateFile,
+          generated: args.generated ?? fromConfig.generated,
           watch: args.watch,
           silent: args.silent
         });
@@ -175,7 +176,11 @@ export async function run(argv = process.argv): Promise<void> {
       async args => {
         const config = await configFrom(args.config, args.json);
         needSpecs(args.folder, config);
-        const { reports } = await checkChanges(args.folder as string[] | undefined, args.output, config, headersFrom(args.header));
+        const { specs, reports } = await checkChanges(args.folder as string[] | undefined, args.output, config, headersFrom(args.header));
+        // On stderr, so `--json` output stays parseable.
+        for (const spec of specs) {
+          for (const warning of spec.warnings.filter(w => /matches no operation/.test(w))) console.error(`  ! ${spec.id}: ${warning}`);
+        }
         if (args.json) console.log(JSON.stringify(reports, null, 2));
         else for (const r of reports) console.log(formatReport(r, { color: useColor, verbose: args.verbose }) + "\n");
         if (reports.some(r => exceedsThreshold(r, args["fail-on"] as FailOn))) process.exitCode = 1;

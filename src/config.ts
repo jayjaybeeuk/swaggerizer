@@ -3,7 +3,14 @@
  * Browser-safe: a config file (and the fixtures it imports) can be shared with the MSW runtime.
  */
 import { operationKey } from "./scenario";
-import { GENERATED, type CatalogueOperation, type CatalogueResponse, type OperationState, type ValidationMode } from "./types";
+import {
+  GENERATED,
+  type CatalogueOperation,
+  type CatalogueResponse,
+  type OperationState,
+  type ScenarioMode,
+  type ValidationMode
+} from "./types";
 
 /** One named scenario added to an operation from code, e.g. an existing typed fixture. */
 export interface ScenarioOverlay {
@@ -54,6 +61,12 @@ export type CustomHandler = (ctx: HandlerContext) => HandlerResult | undefined |
 
 export type CustomHandlers = Record<string, CustomHandler>;
 
+/** How an operation is answered until someone switches it. */
+export interface OperationDefault {
+  /** "proxy" starts the operation as "Real API"; "mock" (the normal default) as a spec response. */
+  mode: Extract<ScenarioMode, "mock" | "proxy">;
+}
+
 export interface SpecConfig {
   /** Local spec file (committed). Written by `swaggerizer pull` when `source` is set. */
   file?: string;
@@ -69,8 +82,17 @@ export interface SpecConfig {
   mocksOutput?: string;
   /** Extra orval `output` options for this spec (client, mode, override.mutator…). */
   orval?: Record<string, unknown>;
-  /** Upstream for "Real API" mode. Default: the spec's first absolute `servers` URL. */
-  proxy?: string;
+  /**
+   * Upstream for "Real API" mode. Default: the spec's first absolute `servers` URL. `false` means
+   * no upstream at all, so an embedded server hands those requests to `next()`.
+   */
+  proxy?: string | false;
+  /** Mock only these operations: operationIds or `"METHOD /route"`. */
+  include?: string[];
+  /** Leave these operations out (applied after `include`). */
+  exclude?: string[];
+  /** Starting mode per operation, restored by reset: `{ getOrder: { mode: "proxy" } }`. */
+  defaults?: Record<string, OperationDefault>;
   scenarios?: ScenarioOverlays;
   handlers?: CustomHandlers;
   /** Validate requests against this spec: overrides the top-level mode. */
@@ -199,6 +221,17 @@ export function applyOverlays(operations: CatalogueOperation[], overlays: Scenar
     const defaultExample = success?.examples[0]?.name ?? op.defaultExample;
     return { ...op, responses, defaultCode, defaultExample };
   });
+}
+
+/** Marks the operations that `defaults` starts in another mode. */
+export function applyDefaults(operations: CatalogueOperation[], defaults: Record<string, OperationDefault> | undefined): CatalogueOperation[] {
+  if (!defaults) return operations;
+  for (const [key, value] of Object.entries(defaults)) {
+    if (value?.mode !== "mock" && value?.mode !== "proxy") {
+      throw new Error(`defaults['${key}'].mode must be "mock" or "proxy".`);
+    }
+  }
+  return operations.map(op => (lookupByOperation(defaults, op)?.mode === "proxy" ? { ...op, defaultMode: "proxy" } : op));
 }
 
 /** `decodeURIComponent` for one path segment: malformed input such as `100%` stays as it arrived. */

@@ -16,7 +16,7 @@ import {
 import { CONTRACT_FILE, INDEX_FILE, WRAPPER_FILE, isUrl, outputDirs } from "./paths";
 import { specRequestHeaders } from "./headers";
 import { analyseSpecFile, resolveSpecInputs, specIdFor, type AnalysedSpec } from "./spec";
-import { applyOverlays, unmatchedKeys, type SpecConfig, type SwaggerizerConfig } from "./config";
+import { applyDefaults, applyOverlays, unmatchedKeys, type SpecConfig, type SwaggerizerConfig } from "./config";
 import type { ChangeReport, ScenarioMap, SwaggerizerManifest } from "./types";
 
 export interface GenerateOptions {
@@ -191,10 +191,17 @@ export async function resolveTargets(specInputs: string | string[] | undefined, 
 }
 
 async function analyseTarget(target: SpecTarget, configHeaders?: Record<string, string>, headers?: Record<string, string>): Promise<AnalysedSpec & { config: SpecConfig }> {
-  const spec = await analyseSpecFile(target.input, target.id, { headers: specRequestHeaders(configHeaders, target.config.headers, headers) });
-  spec.operations = applyOverlays(spec.operations, target.config.scenarios);
+  const spec = await analyseSpecFile(target.input, target.id, {
+    headers: specRequestHeaders(configHeaders, target.config.headers, headers),
+    include: target.config.include,
+    exclude: target.config.exclude
+  });
+  spec.operations = applyDefaults(applyOverlays(spec.operations, target.config.scenarios), target.config.defaults);
   for (const key of unmatchedKeys(target.config.scenarios, spec.operations)) {
     spec.warnings.push(`Scenario overlay '${key}' matches no operation`);
+  }
+  for (const key of unmatchedKeys(target.config.defaults, spec.operations)) {
+    spec.warnings.push(`defaults entry '${key}' matches no operation`);
   }
   return { ...spec, config: target.config };
 }
@@ -488,6 +495,7 @@ export async function generate(options: GenerateOptions): Promise<GenerateResult
       version: spec.contract.version,
       basePaths: spec.basePaths,
       operations: spec.operations,
+      ...(spec.removed?.length ? { removed: spec.removed.map(({ method, route }) => ({ method, route })) } : {}),
       ...(spec.config.aliases ? { aliases: spec.config.aliases } : {})
     };
     const scenarios = scenariosFor(spec, saved);

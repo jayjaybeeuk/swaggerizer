@@ -15,6 +15,8 @@ import {
   operationKey,
   relativeToBase,
   routeSpecificity,
+  isMoreSpecific,
+  servesDefaultResponse,
   parseScenarioHeader,
   resolveResponse,
   SCENARIO_HEADER
@@ -31,7 +33,9 @@ import {
 } from "./validate";
 import { CONTRACT_FILE, isUrl, outputDirs } from "./paths";
 import { specRequestHeaders } from "./headers";
+import { loadConfig as readConfigFile } from "./load-config";
 import {
+  applyDefaults,
   applyOverlays,
   createHandlerContext,
   extractParams,
@@ -298,6 +302,12 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
     };
   }
 
+  /** Where "Real API" requests go; `proxy: false` on a spec means nowhere, whatever else is set. */
+  function upstreamFor(spec: SpecRecord): string | undefined {
+    const own = configFor(spec.id).proxy;
+    return own === false ? undefined : own || options.proxy || spec.serverUrl;
+  }
+
   function summarise(spec: SpecRecord): SpecSummary {
     return {
       id: spec.id,
@@ -313,7 +323,7 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
       basePaths: spec.basePaths,
       ...(configFor(spec.id).aliases ? { aliases: configFor(spec.id).aliases } : {}),
       ...(isUrl(spec.file) ? { source: spec.file } : {}),
-      proxyTarget: configFor(spec.id).proxy || options.proxy || spec.serverUrl,
+      proxyTarget: upstreamFor(spec),
       operationCount: spec.operations.length
     };
   }
@@ -455,9 +465,16 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
       for (let n = 2; usedIds.has(id); n++) id = `${specIdFor(file)}-${n}`;
       usedIds.add(id);
       try {
-        const analysed = await analyseSpecFile(file, id, { headers: specRequestHeaders(configHeaders, configFor(id).headers, options.headers) });
         const cfg = configFor(id);
-        analysed.operations = applyOverlays(analysed.operations, cfg.scenarios);
+        const analysed = await analyseSpecFile(file, id, {
+          headers: specRequestHeaders(configHeaders, cfg.headers, options.headers),
+          include: cfg.include,
+          exclude: cfg.exclude
+        });
+        analysed.operations = applyDefaults(applyOverlays(analysed.operations, cfg.scenarios), cfg.defaults);
+        for (const key of unmatchedKeys(cfg.defaults, analysed.operations)) {
+          analysed.warnings.push(`defaults entry '${key}' matches no operation`);
+        }
         for (const key of unmatchedKeys(cfg.scenarios, analysed.operations)) {
           analysed.warnings.push(`Scenario overlay '${key}' matches no operation`);
         }
@@ -643,7 +660,23 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
     return response.status;
   }
 
-  async function serveMock(req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<boolean> {
+  /** True when an operation left out by `include` / `exclude` is the better match for this path. */
+  function isFilteredOut(method: string, pathname: string, served: OperationState, operations: OperationState[]): boolean {
+    return ordered().some(spec => {
+      if (!spec.enabled || spec.error) return false;
+      const candidates = candidatePaths(pathname, spec.basePaths, configFor(spec.id).aliases || {});
+      return (spec.removed ?? []).some(
+        removed =>
+          removed.method === method &&
+          isMoreSpecific(removed.route, served.route) &&
+          // Another spec may still mock the same operation.
+          !operations.some(op => op.route === removed.route) &&
+          candidates.some(p => compileRoute(removed.route).regex.test(p))
+      );
+    });
+  }
+
+  async function serveMock(req: http.IncomingMessage, res: http.ServerResponse, url: URL, next?: () => void): Promise<boolean> {
     const started = Date.now();
     const method = (req.method || "GET").toLowerCase();
     const allOps = states().filter(op => op.active && op.method === method).sort(routeSpecificity);
@@ -654,19 +687,23 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
       const regex = compileRoute(candidate.route).regex;
       return candidatePaths(url.pathname, s.basePaths, aliases).some(p => regex.test(p));
     });
-    if (!op) return false;
+    if (!op || isFilteredOut(method, url.pathname, op, allOps)) return false;
 
     const spec = specs.get(op.specId)!;
     const cfg = configFor(op.specId);
     const override = parseScenarioHeader(req.headers[SCENARIO_HEADER] as string | undefined);
-    const mode = validationModeFor(op, req.headers[VALIDATION_HEADER]);
     const resolved = resolveResponse(op, override);
+    const target = resolved.kind === "proxy" ? upstreamFor(spec) : undefined;
+    // "Real API" with no upstream belongs to the host app. Its body is left unread (and so
+    // unvalidated), because a request stream can only be consumed once.
+    const passOn = resolved.kind === "proxy" && !target && next ? next : undefined;
+    const mode = passOn ? "off" : validationModeFor(op, req.headers[VALIDATION_HEADER]);
     const custom = lookupByOperation(cfg.handlers, op);
-    const wantsHandler = Boolean(custom) && !override && !op.modified;
+    const wantsHandler = Boolean(custom) && !override && servesDefaultResponse(op);
     const sendsBody = method !== "get" && method !== "head";
     // The request stream can only be read once: buffer it when validation, a custom handler or the
     // proxy needs it, then hand the same buffer to each of them.
-    const buffered = sendsBody && (mode !== "off" || wantsHandler || resolved.kind === "proxy")
+    const buffered = sendsBody && !passOn && (mode !== "off" || wantsHandler || resolved.kind === "proxy")
       ? await readBody(req)
       : undefined;
     const contentType = req.headers["content-type"] as string | undefined;
@@ -763,7 +800,12 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
     if (resolved.delay > 0) await sleep(resolved.delay);
 
     if (resolved.kind === "proxy") {
-      const target = cfg.proxy || options.proxy || spec.serverUrl;
+      if (passOn) {
+        // Status 0: the host app answers, so it is not known here.
+        recordRequest({ ...entry, status: 0, example: "proxy", ms: Date.now() - started });
+        passOn();
+        return true;
+      }
       if (!target) {
         sendJson(res, 502, { error: `No upstream for ${op.specId}: pass --proxy or declare an absolute URL in servers.` });
         recordRequest({ ...entry, status: 502, example: "proxy", ms: Date.now() - started });
@@ -865,7 +907,7 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
           contentType: req.headers["content-type"]
         };
         if (await admin.handle(request, res)) return;
-      } else if (await serveMock(req, res, url)) {
+      } else if (await serveMock(req, res, url, next)) {
         return;
       } else if (options.fallback) {
         const started = Date.now();
@@ -939,6 +981,34 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
     endpoint,
     scenarios
   };
+}
+
+/** The server options a config file sets at its top level (`port` and `host` are for `listen`). */
+export function optionsFromConfig(config: SwaggerizerConfig): SwaggerizerOptions {
+  return {
+    endpoint: config.endpoint,
+    allowOrigins: config.allowOrigins,
+    delay: config.delay,
+    fallback: config.fallback,
+    validate: config.validate,
+    stateFile: config.stateFile,
+    generated: config.output
+  };
+}
+
+/**
+ * A server set up from a whole config file, as `swaggerizer serve` does it, but not listening:
+ * mount `handler` in your own app, or call `listen`. `file` defaults to the
+ * `swaggerizer.config.*` in the working directory; `overrides` win over the file.
+ */
+export async function createSwaggerizerFromConfig(file?: string, overrides: SwaggerizerOptions = {}): Promise<Swaggerizer> {
+  const loaded = await readConfigFile(file);
+  if (!loaded) throw new Error("No swaggerizer.config.{ts,mts,js,mjs,json} in the working directory: pass its path.");
+  const set = Object.fromEntries(Object.entries(overrides).filter(([, value]) => value !== undefined));
+  const swaggerizer = createSwaggerizer({ ...optionsFromConfig(loaded.config), ...set });
+  await swaggerizer.loadConfig(loaded.config);
+  if (overrides.specs) await swaggerizer.load(overrides.specs);
+  return swaggerizer;
 }
 
 /** CLI entry point: load specs and listen. */

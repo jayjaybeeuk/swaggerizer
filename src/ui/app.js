@@ -538,7 +538,7 @@
       body = customEditor(op, id);
     } else if (op.mode === "proxy") {
       body = h("p", { class: "proxy-note" }, "Requests are forwarded to ",
-        h("code", { text: spec && spec.proxyTarget ? spec.proxyTarget : "(no upstream – start with --proxy <url>)" }),
+        h("code", { text: spec && spec.proxyTarget ? spec.proxyTarget : "(no upstream – start with --proxy <url>; an embedded server passes these to its host app)" }),
         ". In the browser, MSW lets them through to the real API.");
     } else {
       body = variants.length
