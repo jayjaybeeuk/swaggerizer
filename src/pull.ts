@@ -39,10 +39,17 @@ export async function pull(options: PullOptions): Promise<PullResult> {
     if (!options.silent) console.log(m);
   };
   const result: PullResult = { pulled: [], failed: [] };
+  // A mistyped id must fail, not pass as "nothing to pull" in a CI job.
+  for (const id of options.only ?? []) {
+    if (options.config.specs[id]?.source) continue;
+    const error = options.config.specs[id] ? "has no `source` URL in the config" : "is not a spec in the config";
+    say(`${id}: could not pull – ${error}`);
+    result.failed.push({ id, error });
+  }
   const entries = Object.entries(options.config.specs).filter(
     ([id, spec]) => spec.source && (!options.only?.length || options.only.includes(id))
   );
-  if (entries.length === 0) {
+  if (entries.length === 0 && result.failed.length === 0) {
     say("Nothing to pull: no spec in the config has a `source` URL.");
     return result;
   }
