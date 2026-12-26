@@ -611,17 +611,52 @@ input {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 12px 14px 0;
-  flex-wrap: wrap;
+  width: 100%;
+  padding: 12px 14px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.op-head:hover {
+  background: var(--surface-2);
+}
+
+/* .op clips its overflow, so the ring has to sit inside the row. */
+.op-head:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+  border-radius: var(--radius);
+}
+
+.op-arrow {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin: 0 4px;
+  border: solid var(--text-3);
+  border-width: 0 2px 2px 0;
+  transform: translateY(-2px) rotate(45deg);
+  transition: transform 0.15s;
+}
+
+.op-head[aria-expanded="true"] .op-arrow {
+  transform: translateY(2px) rotate(225deg);
 }
 
 .op-route {
+  min-width: 0;
   font: 600 14px/1.3 var(--mono);
   overflow-wrap: anywhere;
 }
 
 .op-tags {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 6px;
   margin-left: auto;
   align-items: center;
