@@ -176,7 +176,11 @@ jobs:
       # a version that is not on npm - and the next run then sees no commits after that tag and
       # releases nothing. Check the registry rather than trusting the exit code, and run even after a
       # failed step: a failed release is exactly when the orphaned tag appears. The job still fails,
-      # this only makes sure the log names the tag that has to be deleted.
+      # this only makes sure the log names the tag.
+      #
+      # npm processes a version after accepting it, so it shows up a minute or two after the publish:
+      # wait up to five minutes. Deleting the tag of a version npm did accept breaks the next release,
+      # so the message says how to tell the two cases apart.
       - name: Confirm the tag is on npm
         if: ${{ !cancelled() }}
         run: |
@@ -186,12 +190,12 @@ jobs:
             exit 0
           fi
           version="${tag#v}"
-          for _ in 1 2 3 4 5; do
+          for _ in {1..30}; do
             if npm view "swaggerizer@${version}" version >/dev/null 2>&1; then
               echo "swaggerizer@${version} is on npm (${tag})."
               exit 0
             fi
-            sleep 5
+            sleep 10
           done
-          echo "::error::${tag} was created but swaggerizer@${version} is not on npm. The tag is ahead of the registry, so delete it before the next release - see docs/releasing.md."
+          echo "::error::${tag} exists but swaggerizer@${version} is not on npm after 5 minutes. If the run that created the tag logged '+ swaggerizer@${version}', npm accepted it: keep the tag and check npm again later. Otherwise the publish failed: delete the tag before the next release. See docs/releasing.md."
           exit 1

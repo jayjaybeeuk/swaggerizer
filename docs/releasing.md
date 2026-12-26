@@ -79,7 +79,19 @@ git tag -d v1.0.1                 # if it exists locally
 ```
 
 Confirm nothing reached npm before doing this (`npm view swaggerizer versions`); the tag can be
-deleted safely only when that version is absent.
+deleted safely only when that version is absent. If the log has `+ swaggerizer@<version>`, npm
+accepted it: keep the tag, because the next run would otherwise try to publish the same version again.
+
+### The tag exists but the version is not on npm yet
+
+npm processes a new version after accepting it, usually for a minute or two, so the release job waits
+up to five minutes for it to appear. If the job still reports it missing, look in the log of the run
+that created the tag. With a `+ swaggerizer@<version>` line, the publish worked: leave the tag alone,
+check npm again later, and re-run the job once the version is there. Without one, the publish failed,
+and the steps above apply.
+
+A machine or registry proxy that hides newly published packages (a minimum package age policy) also
+reports the version as missing, so check on npmjs.com before concluding that it is.
 
 ## Checking a release
 
