@@ -6,6 +6,7 @@ import { basePathsOf, buildCatalogue, serverUrlOf } from "./catalogue";
 import { buildContract, type Contract } from "./contract";
 import { isUrl } from "./paths";
 import { mergeHeaders } from "./headers";
+import { filterDocument, hasFilter, type OperationFilter, type RemovedOperation } from "./filter";
 import type { CatalogueOperation } from "./types";
 
 export const SPEC_FILE_PATTERN = /\.(ya?ml|json)$/i;
@@ -16,12 +17,14 @@ export interface LoadedSpec {
   specVersion?: string;
   /** Bundled OpenAPI 3 document (Swagger 2 is converted). */
   doc: any;
-  /** The bundled document as published (before any Swagger 2 conversion); what orval is given for URL specs. */
+  /** The bundled document before any Swagger 2 conversion; what orval is given for URL and filtered specs. */
   raw?: any;
+  /** Operations left out by `include` / `exclude`. */
+  removed?: RemovedOperation[];
   warnings: string[];
 }
 
-export interface LoadSpecOptions {
+export interface LoadSpecOptions extends OperationFilter {
   /** Request headers for spec URLs, e.g. `{ Authorization: "Bearer …" }` for a protected api-docs endpoint. */
   headers?: Record<string, string>;
   /** Give up on a spec URL after this many ms (default 30000). */
@@ -123,11 +126,18 @@ export async function loadSpecFile(file: string, options: LoadSpecOptions = {}):
   const remote = isUrl(file);
   const absolute = remote ? file : path.resolve(file);
   // bundle() resolves external $refs into internal ones but keeps the document acyclic.
-  const bundled: any = remote
+  let bundled: any = remote
     ? await SwaggerParser.bundle(absolute, { resolve: { swaggerizer: specUrlResolver(absolute, options) } } as any)
     : await SwaggerParser.bundle(absolute);
-  const raw = remote ? structuredClone(bundled) : undefined;
   const warnings: string[] = [];
+  let removed: RemovedOperation[] | undefined;
+  if (hasFilter(options) && (bundled?.openapi || bundled?.swagger)) {
+    const filtered = filterDocument(bundled, options);
+    bundled = filtered.doc;
+    removed = filtered.removed;
+    warnings.push(...filtered.warnings);
+  }
+  const raw = remote || removed ? structuredClone(bundled) : undefined;
   let doc = bundled;
   let specVersion: string | undefined;
 
@@ -154,7 +164,7 @@ export async function loadSpecFile(file: string, options: LoadSpecOptions = {}):
     }
   }
 
-  return { file: absolute, specVersion, doc, ...(raw ? { raw } : {}), warnings: warnings.slice(0, 20) };
+  return { file: absolute, specVersion, doc, ...(raw ? { raw } : {}), ...(removed ? { removed } : {}), warnings: warnings.slice(0, 20) };
 }
 
 /** Stable id for a spec file: its basename without extensions (`users.swagger.json` → `users`). */

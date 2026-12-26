@@ -4,7 +4,8 @@ import path from "node:path";
 import { diffContracts, formatReport } from "./contract";
 import type { SwaggerizerConfig } from "./config";
 import { mergeHeaders, specRequestHeaders } from "./headers";
-import { analyseSpecFile } from "./spec";
+import { analyseSpecFile, type AnalysedSpec } from "./spec";
+import { hasFilter, REMOVED_EXTENSION } from "./filter";
 import type { ChangeReport } from "./types";
 
 export interface PullOptions {
@@ -32,6 +33,16 @@ export function normaliseSpecText(text: string): { text: string; ext: "json" | "
     return { text: JSON.stringify(JSON.parse(trimmed), null, 2) + "\n", ext: "json" };
   }
   return { text: trimmed + "\n", ext: "yaml" };
+}
+
+/** The pulled document reduced to the operations `include` / `exclude` keep, noting what went. */
+async function trimmedText(spec: AnalysedSpec, ext: "json" | "yaml"): Promise<string> {
+  const doc = spec.removed?.length
+    ? { ...spec.raw, [REMOVED_EXTENSION]: spec.removed }
+    : spec.raw;
+  if (ext === "json") return JSON.stringify(doc, null, 2) + "\n";
+  const { dump } = await import("js-yaml");
+  return dump(doc, { noRefs: true, lineWidth: -1 });
 }
 
 export async function pull(options: PullOptions): Promise<PullResult> {
@@ -64,12 +75,17 @@ export async function pull(options: PullOptions): Promise<PullResult> {
         signal: AbortSignal.timeout(30000)
       });
       if (!response.ok) throw new Error(`${spec.source} answered ${response.status}`);
-      const { text, ext } = normaliseSpecText(await response.text());
+      let { text, ext } = normaliseSpecText(await response.text());
       const file = path.resolve(options.configDir ?? process.cwd(), spec.file ?? path.join("specs", `${id}.${ext}`));
       const before = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : undefined;
-      if (before === text) {
+      const filter = { include: spec.include, exclude: spec.exclude };
+      const trim = hasFilter(filter);
+      const unchanged = () => {
         say(`${id}: unchanged`);
         result.pulled.push({ id, file, changed: false });
+      };
+      if (!trim && before === text) {
+        unchanged();
         continue;
       }
 
@@ -80,10 +96,20 @@ export async function pull(options: PullOptions): Promise<PullResult> {
       fs.writeFileSync(tmp, text);
       let report: ChangeReport | undefined;
       try {
-        const next = await analyseSpecFile(tmp, id);
+        const next = await analyseSpecFile(tmp, id, filter);
+        if (trim) {
+          for (const warning of next.warnings.filter(w => /matches no operation/.test(w))) say(`  ! ${id}: ${warning}`);
+          text = await trimmedText(next, ext);
+          if (before === text) {
+            fs.rmSync(tmp, { force: true });
+            unchanged();
+            continue;
+          }
+          fs.writeFileSync(tmp, text);
+        }
         if (before !== undefined) {
           try {
-            const previous = await analyseSpecFile(file, id);
+            const previous = await analyseSpecFile(file, id, filter);
             report = diffContracts(previous.contract, next.contract, "previous-load");
           } catch {
             // The old file did not parse: nothing meaningful to compare against.

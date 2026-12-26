@@ -15,14 +15,18 @@ import {
   applyAliases,
   applySelection,
   buildOperationStates,
+  defaultModeOf,
   encodeBody,
   encodeHeaderValue,
   operationKey,
   parseScenarioHeader,
+  matchOperation,
   resolveResponse,
   routeSpecificity,
+  isMoreSpecific,
   scenarioFromState,
   SCENARIO_HEADER,
+  servesDefaultResponse,
   toMswPath
 } from "./scenario";
 import {
@@ -37,6 +41,7 @@ import {
   GENERATED,
   type OperationState,
   type Scenario,
+  type ScenarioMode,
   type ScenarioMap,
   type ScenarioSelection,
   type SwaggerizerManifest,
@@ -119,15 +124,15 @@ function stable(value: unknown): string {
 }
 
 /** A choice without its no-op fields, so it can be compared with a default baked in by `generate`. */
-function normaliseScenario(value: Scenario | undefined, defaultDelay = 0): Scenario {
+function normaliseScenario(value: Scenario | undefined, defaultDelay = 0, defaultMode: ScenarioMode = "mock"): Scenario {
   const out: Scenario = { ...(value || {}) };
-  if (out.mode === "mock") delete out.mode;
+  if (out.mode === defaultMode) delete out.mode;
   if (out.delay === undefined || (out.delay === 0 && defaultDelay === 0)) delete out.delay;
   return out;
 }
 
-function sameScenario(a: Scenario | undefined, b: Scenario | undefined, defaultDelay = 0): boolean {
-  return stable(normaliseScenario(a, defaultDelay)) === stable(normaliseScenario(b, defaultDelay));
+function sameScenario(a: Scenario | undefined, b: Scenario | undefined, defaultDelay = 0, defaultMode?: ScenarioMode): boolean {
+  return stable(normaliseScenario(a, defaultDelay, defaultMode)) === stable(normaliseScenario(b, defaultDelay, defaultMode));
 }
 
 export function createSwaggerizerMocks(options: SwaggerizerMswOptions = {}): SwaggerizerMocks {
@@ -140,6 +145,10 @@ export function createSwaggerizerMocks(options: SwaggerizerMswOptions = {}): Swa
   const base = (options.baseUrl ?? "*").replace(/\/+$/, "");
   const defaultDelay = Math.max(0, Number(options.delay) || 0);
 
+  const defaultModes = new Map<string, ScenarioMode>();
+  for (const m of manifests) {
+    for (const op of m.operations) if (!defaultModes.has(op.key)) defaultModes.set(op.key, defaultModeOf(op));
+  }
   const defaults: ScenarioMap = {};
   for (const m of manifests) Object.assign(defaults, m.scenarios || {});
   let scenarios: ScenarioMap = { ...defaults, ...(options.scenarios || {}), ...(server ? {} : loadStored(storageKey)) };
@@ -163,7 +172,7 @@ export function createSwaggerizerMocks(options: SwaggerizerMswOptions = {}): Swa
   function overrides(): ScenarioMap {
     const out: ScenarioMap = {};
     for (const [key, value] of Object.entries(scenarios)) {
-      if (!sameScenario(value, defaults[key], defaultDelay)) out[key] = value;
+      if (!sameScenario(value, defaults[key], defaultDelay, defaultModes.get(key))) out[key] = value;
     }
     return out;
   }
@@ -391,7 +400,7 @@ export function createSwaggerizerMocks(options: SwaggerizerMswOptions = {}): Swa
         const entry = { method: request.method, path: url.pathname + url.search, route: op.route, specId: op.specId };
 
         const custom = lookupByOperation(options.handlers, op);
-        if (custom && !override && !state.modified) {
+        if (custom && !override && servesDefaultResponse(state)) {
           const text = request.method === "GET" || request.method === "HEAD" ? undefined : await request.clone().text();
           let body: unknown = text;
           if (text !== undefined) {
@@ -449,10 +458,33 @@ export function createSwaggerizerMocks(options: SwaggerizerMswOptions = {}): Swa
     });
   });
 
+  // Operations left out by `include` / `exclude` go to the real API, even where a mocked route
+  // with a parameter (or orval's handler for it) would also match their path.
+  const removedHandlers: RequestHandler[] = manifests.flatMap(manifest =>
+    (manifest.removed ?? []).flatMap(removed => {
+      const factory = (http as any)[removed.method] as typeof http.get | undefined;
+      const key = operationKey(removed.method, removed.route);
+      if (typeof factory !== "function" || seen.has(key)) return [];
+      const shadowed = unique.some(({ op }) => op.method === removed.method && isMoreSpecific(removed.route, op.route));
+      if (!shadowed) return [];
+      const specific = unique.filter(({ op }) => op.method === removed.method && !isMoreSpecific(removed.route, op.route));
+      return pathsFor({ ...removed } as OperationState, manifest).map(route =>
+        factory(`${base}${toMswPath(route)}`, ({ request }) => {
+          const { pathname } = new URL(request.url);
+          // A mocked route at least as specific as this one still answers.
+          const mocked = specific.some(({ op, manifest: m }) =>
+            matchOperation([{ ...op, active: true }], op.method, pathname, m.basePaths, m.aliases)
+          );
+          return mocked ? undefined : passthrough();
+        })
+      );
+    })
+  );
+
   if (server) void sync();
 
   return {
-    handlers: [...ownHandlers, ...fallbackHandlers],
+    handlers: [...removedHandlers, ...ownHandlers, ...fallbackHandlers],
     manifests,
     operations,
     select,
