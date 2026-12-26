@@ -162,12 +162,13 @@ export function parseRequestBody(raw: Buffer, contentType: string | undefined): 
   const text = raw.toString("utf8");
   if (!text.trim()) return {};
   if (contentType && /application\/x-www-form-urlencoded/i.test(contentType)) {
-    const out: Record<string, string | string[]> = {};
+    // A Map, so fields named like `constructor` or `__proto__` don't collide with Object's own members.
+    const fields = new Map<string, string | string[]>();
     for (const [key, value] of new URLSearchParams(text)) {
-      const existing = out[key];
-      out[key] = existing === undefined ? value : Array.isArray(existing) ? [...existing, value] : [existing, value];
+      const existing = fields.get(key);
+      fields.set(key, existing === undefined ? value : Array.isArray(existing) ? [...existing, value] : [existing, value]);
     }
-    return out;
+    return Object.fromEntries(fields);
   }
   try {
     return JSON.parse(text);
@@ -537,6 +538,8 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
         }, 200);
         watchTimers.add(timer);
       });
+      // Without a listener, an error (e.g. the folder being removed on Windows) ends the process.
+      watcher.on("error", err => log(silent, `Stopped watching ${folder}: ${err.message}`));
       watchers.push(watcher);
     } catch {
       // watching is best effort
