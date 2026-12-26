@@ -14,6 +14,7 @@
     filterText: "",
     filterMethods: new Set(),
     onlyModified: false,
+    openOps: new Set(),
     openDrawers: new Set(),
     tryUrls: new Map(),
     tryResults: new Map(),
@@ -521,6 +522,7 @@
     var id = opId(op);
     var variants = variantsOf(op);
     var current = selectedVariant(op, variants);
+    var opOpen = ui.openOps.has(id);
     var drawerOpen = ui.openDrawers.has(id);
     var spec = specOf(op);
 
@@ -623,69 +625,82 @@
       id: id,
       "aria-label": op.method.toUpperCase() + " " + op.route
     },
-      h("div", { class: "op-head" },
+      h("button", {
+        type: "button",
+        class: "op-head",
+        id: id + "-expand",
+        "aria-expanded": opOpen ? "true" : "false",
+        "aria-controls": id + "-details",
+        onclick: function () {
+          if (ui.openOps.has(id)) ui.openOps.delete(id); else ui.openOps.add(id);
+          render();
+        }
+      },
         methodBadge(op.method),
         h("span", { class: "op-route", text: op.route }),
-        h("div", { class: "op-tags" }, tags)
+        h("span", { class: "op-tags" }, tags),
+        h("span", { class: "op-arrow", "aria-hidden": "true" })
       ),
-      op.summary || op.description ? h("p", { class: "op-desc", text: op.summary || op.description }) : null,
-      meta.length ? h("div", { class: "op-meta" }, meta) : null,
-      modeButtons(op, id),
-      body,
-      h("div", { class: "op-foot" },
-        h("span", { class: "serving" }, "Serving ", h("strong", { text: servingLabel(op, current) })),
-        h("label", { class: "delay-field", title: "Artificial latency before responding" }, "Delay",
-          h("input", {
-            type: "number",
-            min: "0",
-            step: "100",
-            id: id + "-delay",
-            value: op.delay ? String(op.delay) : "",
-            placeholder: "0",
-            onchange: function (e) {
-              var ms = Number(e.target.value) || 0;
-              e.target.blur();
-              select(op, { delay: ms }, ms ? ms + " ms delay" : "no delay").catch(function () {});
+      h("div", { class: "op-details", id: id + "-details", hidden: !opOpen },
+        op.summary || op.description ? h("p", { class: "op-desc", text: op.summary || op.description }) : null,
+        meta.length ? h("div", { class: "op-meta" }, meta) : null,
+        modeButtons(op, id),
+        body,
+        h("div", { class: "op-foot" },
+          h("span", { class: "serving" }, "Serving ", h("strong", { text: servingLabel(op, current) })),
+          h("label", { class: "delay-field", title: "Artificial latency before responding" }, "Delay",
+            h("input", {
+              type: "number",
+              min: "0",
+              step: "100",
+              id: id + "-delay",
+              value: op.delay ? String(op.delay) : "",
+              placeholder: "0",
+              onchange: function (e) {
+                var ms = Number(e.target.value) || 0;
+                e.target.blur();
+                select(op, { delay: ms }, ms ? ms + " ms delay" : "no delay").catch(function () {});
+              }
+            }), "ms"),
+          h("span", { class: "spacer" }),
+          h("button", {
+            type: "button",
+            class: "btn btn-small btn-ghost",
+            id: id + "-toggle",
+            "aria-expanded": drawerOpen ? "true" : "false",
+            "aria-controls": id + "-drawer",
+            text: drawerOpen ? "Hide preview" : "Preview & try",
+            onclick: function () {
+              if (ui.openDrawers.has(id)) ui.openDrawers.delete(id); else ui.openDrawers.add(id);
+              render();
             }
-          }), "ms"),
-        h("span", { class: "spacer" }),
-        h("button", {
-          type: "button",
-          class: "btn btn-small btn-ghost",
-          id: id + "-toggle",
-          "aria-expanded": drawerOpen ? "true" : "false",
-          "aria-controls": id + "-drawer",
-          text: drawerOpen ? "Hide preview" : "Preview & try",
-          onclick: function () {
-            if (ui.openDrawers.has(id)) ui.openDrawers.delete(id); else ui.openDrawers.add(id);
-            render();
-          }
-        }),
-        h("button", {
-          type: "button",
-          class: "btn btn-small btn-ghost",
-          id: id + "-link",
-          title: "Copy a GET link that switches to this response – open it in a browser or call it from a test",
-          text: "Copy link",
-          onclick: function () { copyText(link, "Switch link copied"); }
-        }),
-        h("button", {
-          type: "button",
-          class: "btn btn-small btn-ghost",
-          id: id + "-curl",
-          title: "Copy a curl command that switches to this response",
-          text: "Copy curl",
-          onclick: function () { copyText(curl, "curl command copied"); }
-        }),
-        op.modified ? h("button", {
-          type: "button",
-          class: "btn btn-small btn-ghost",
-          id: id + "-reset",
-          text: "Reset",
-          onclick: function () { resetOne(op); }
-        }) : null
-      ),
-      drawer
+          }),
+          h("button", {
+            type: "button",
+            class: "btn btn-small btn-ghost",
+            id: id + "-link",
+            title: "Copy a GET link that switches to this response – open it in a browser or call it from a test",
+            text: "Copy link",
+            onclick: function () { copyText(link, "Switch link copied"); }
+          }),
+          h("button", {
+            type: "button",
+            class: "btn btn-small btn-ghost",
+            id: id + "-curl",
+            title: "Copy a curl command that switches to this response",
+            text: "Copy curl",
+            onclick: function () { copyText(curl, "curl command copied"); }
+          }),
+          op.modified ? h("button", {
+            type: "button",
+            class: "btn btn-small btn-ghost",
+            id: id + "-reset",
+            text: "Reset",
+            onclick: function () { resetOne(op); }
+          }) : null
+        ),
+        drawer
+      )
     );
   }
 

@@ -4,6 +4,8 @@ Turn an OpenAPI or Swagger spec into a mock API whose responses you can switch w
 
 **New here?** Start with [Your first five minutes](#your-first-five-minutes): one small spec, one command, and every feature you'll use day to day — or explore the standalone Vite + React example in [**swaggerizer-demo**](https://github.com/jayjaybeeuk/swaggerizer-demo).
 
+![The admin page: every API from three example specs listed as one row each, with the specs and filters on the left and live requests on the right](docs/images/admin-overview.png)
+
 #### Contents
 
 - [What?](#what) · [Why?](#why)
@@ -211,6 +213,7 @@ X-Swaggerizer-Scenario: proxy          → the real API
 
 Open **http://localhost:8080/swaggerizer/** while `serve` is running:
 
+- **Browse APIs.** Each API is one row with its method and path. Click the row to show or hide its details. Badges such as *switched* stay visible while it is closed.
 - **Switch responses.** Every response code and named example appears as a radio button. Use the **Spec response / Custom / Real API** buttons to change mode, and the delay box to add latency.
 - **Custom responses.** Edit the status, content type and body. The editor starts from whatever is currently served.
 - **Preview & try.** See the payload that will be served and fire a real request at the mock.
@@ -219,6 +222,8 @@ Open **http://localhost:8080/swaggerizer/** while `serve` is running:
 - **Specs.** Turn whole files on or off. When two enabled specs declare the same route, the first one wins and the other is marked *shadowed*.
 - **Reload specs.** Re-read the files from disk, or start with `--watch` to reload automatically.
 - **Live requests.** A log of calls to the mock, including requests answered by MSW in a browser or test (tagged `msw`).
+
+![POST /pets opened in the admin page: the 400 badSpecies response is selected, with its preview and a form to try the request](docs/images/admin-expanded.png)
 
 The admin page and API have no authentication, so only run Swaggerizer on networks you trust.
 
@@ -290,6 +295,10 @@ test("shows an error banner when the pet list fails", async () => {
   // …render and assert
 });
 ```
+
+This is the debug menu in the bundled browser demo:
+
+![The debug menu open over the browser demo, with a response picker and delay box for each API](docs/images/debug-menu.png)
 
 Pass `server: "http://localhost:8080/swaggerizer"` to `createMocks()` to follow a running admin page instead of local state. Choices made in the admin page apply to your browser mocks, choices made in the debug menu are sent back, and every request MSW answers shows up in the admin page's live log.
 

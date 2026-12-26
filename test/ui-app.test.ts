@@ -560,7 +560,7 @@ describe("admin UI (src/ui/app.js)", () => {
     for (const fn of timeouts) fn();
   });
 
-  test("omits validation and breaking-change stats without rendering literal 'null' (#67)", async () => {
+  test("omits validation and breaking-change stats without rendering literal 'null' (#67), and collapses each API", async () => {
     const state = makeState();
     state.changes = [];
     state.validation = { mode: "off", perSpec: {}, operations: [] };
@@ -645,5 +645,32 @@ describe("admin UI (src/ui/app.js)", () => {
     assert.match(statsEl.textAll(), /specs on/);
     assert.match(statsEl.textAll(), /endpoints served/);
     assert.match(statsEl.textAll(), /switched/);
+
+    // Each API starts as one row (method, route, badges); its toggle shows and hides the rest.
+    const content = elements.get("content")!;
+    const cards = () => content.walk(e => e.className.split(" ").includes("op"));
+    const toggle = (card: MockElement) => card.querySelector(".op-head")!;
+    const details = (card: MockElement) => card.querySelector(".op-details")!;
+    assert.ok(cards().length > 1);
+    for (const card of cards()) {
+      assert.equal(details(card).hidden, true);
+      assert.equal(toggle(card).getAttribute("aria-expanded"), "false");
+      assert.equal(toggle(card).getAttribute("aria-controls"), details(card).id);
+    }
+    assert.match(toggle(cards()[0]).textAll(), /get.*\/pets\/\{petId\}.*switched/i);
+    assert.doesNotMatch(toggle(cards()[0]).textAll(), /Show one pet/);
+
+    toggle(cards()[0]).dispatch("click");
+    assert.equal(details(cards()[0]).hidden, false);
+    assert.equal(toggle(cards()[0]).getAttribute("aria-expanded"), "true");
+    assert.match(details(cards()[0]).textAll(), /Show one pet/);
+    assert.equal(details(cards()[1]).hidden, true, "other APIs stay collapsed");
+
+    // A filter re-renders the list and must not lose what is open.
+    elements.get("filter-text")!.dispatch("input");
+    assert.equal(details(cards()[0]).hidden, false);
+
+    toggle(cards()[0]).dispatch("click");
+    assert.equal(details(cards()[0]).hidden, true);
   });
 });
