@@ -189,6 +189,38 @@ function typeOf(schema: any): string | undefined {
   return undefined;
 }
 
+/** What a text value may be turned into for a schema, looking through `allOf` / `anyOf` / `oneOf`. */
+interface Shape {
+  type?: string;
+  /** Every non-null type a branch allows. */
+  types: Set<string>;
+  items?: any;
+  properties: Record<string, any>;
+  additionalProperties?: any;
+}
+
+function shapeOf(doc: any, schemaIn: any): Shape {
+  const shape: Shape = { types: new Set(), properties: Object.create(null) };
+  const seen = new Set<any>();
+  const visit = (input: any) => {
+    const { node } = deref(doc, input);
+    if (!node || typeof node !== "object" || seen.has(node)) return;
+    seen.add(node);
+    const declared: unknown[] = Array.isArray(node.type) ? node.type : [typeOf(node)];
+    for (const type of declared) if (typeof type === "string" && type !== "null") shape.types.add(type);
+    shape.items ??= node.items;
+    shape.additionalProperties ??= node.additionalProperties;
+    for (const [name, property] of Object.entries(node.properties || {})) shape.properties[name] ??= property;
+    for (const branches of [node.allOf, node.anyOf, node.oneOf]) {
+      if (Array.isArray(branches)) branches.forEach(visit);
+    }
+  };
+  visit(schemaIn);
+  // A string is valid as it arrived, so it wins over any conversion.
+  shape.type = shape.types.has("string") ? "string" : [...shape.types][0];
+  return shape;
+}
+
 function headerValue(headers: ValidationInput["headers"], name: string): string | undefined {
   const value = headers[name.toLowerCase()];
   if (Array.isArray(value)) return value.join(", ");
@@ -243,14 +275,13 @@ function rawParam(param: ParamPlan, input: ValidationInput, type: string | undef
 }
 
 function coerceScalar(doc: any, value: string, schemaIn: any): unknown {
-  const { node: schema } = deref(doc, schemaIn);
-  const type = typeOf(schema);
-  if (type === "integer" || type === "number") {
-    if (!/^[+-]?(\d+(\.\d+)?|\.\d+)([eE][+-]?\d+)?$/.test(value)) return value;
+  const { types } = shapeOf(doc, schemaIn);
+  if (types.has("string")) return value;
+  if ((types.has("integer") || types.has("number")) && /^[+-]?(\d+(\.\d+)?|\.\d+)([eE][+-]?\d+)?$/.test(value)) {
     const num = Number(value);
-    return Number.isFinite(num) ? num : value;
+    if (Number.isFinite(num)) return num;
   }
-  if (type === "boolean") return value === "true" ? true : value === "false" ? false : value;
+  if (types.has("boolean") && (value === "true" || value === "false")) return value === "true";
   return value;
 }
 
@@ -259,8 +290,8 @@ function coerceScalar(doc: any, value: string, schemaIn: any): unknown {
  * handlers keep receiving exactly what they always did.
  */
 function coerceParam(doc: any, param: ParamPlan, raw: string | string[], summary: ValidationSummary): unknown {
-  const { node: schema } = deref(doc, param.schema);
-  const type = typeOf(schema);
+  const schema = shapeOf(doc, param.schema);
+  const { type } = schema;
   if (type === "array") {
     // Repeated keys (`ids=1&ids=2`) are already separate; a non-exploded value (`ids=1,2`) is split.
     const split = (value: string, delimiter: string) =>
@@ -270,7 +301,7 @@ function coerceParam(doc: any, param: ParamPlan, raw: string | string[], summary
         ? raw
         : raw.flatMap(value => split(value, arrayDelimiter(param.style)))
       : split(String(raw), ",");
-    return values.map(value => coerceScalar(doc, value, schema?.items));
+    return values.map(value => coerceScalar(doc, value, schema.items));
   }
   if (type === "object") {
     if (Array.isArray(raw)) return raw;
@@ -283,8 +314,7 @@ function coerceParam(doc: any, param: ParamPlan, raw: string | string[], summary
       return SKIP;
     }
     const out: Record<string, unknown> = Object.create(null);
-    const propertySchema = (key: string) =>
-      schema?.properties && Object.hasOwn(schema.properties, key) ? schema.properties[key] : schema?.additionalProperties;
+    const propertySchema = (key: string) => schema.properties[key] ?? schema.additionalProperties;
     if (param.style === "simple" && param.explode) {
       for (const pair of String(raw).split(",")) {
         if (pair === "") continue;
@@ -317,38 +347,33 @@ function coerceParam(doc: any, param: ParamPlan, raw: string | string[], summary
     }
     return out;
   }
-  return Array.isArray(raw) ? raw[raw.length - 1] : coerceScalar(doc, String(raw), schema);
+  return Array.isArray(raw) ? raw[raw.length - 1] : coerceScalar(doc, String(raw), param.schema);
 }
 
 function coerceForm(doc: any, body: unknown, schemaIn: any, summary: ValidationSummary): unknown {
-  const { node: schema } = deref(doc, schemaIn);
   if (!body || typeof body !== "object" || Array.isArray(body)) return body;
-  const properties: Record<string, any> = schema?.properties || {};
-  const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(body as Record<string, unknown>)) {
-    const property = properties[key];
-    const propertyNode = deref(doc, property).node;
-    const propertyType = typeOf(propertyNode);
-    if (propertyType === "object") {
+  const schema = shapeOf(doc, schemaIn);
+  const coerce = (key: string, value: unknown): unknown => {
+    const property = schema.properties[key] ?? schema.additionalProperties;
+    const { type, items } = shapeOf(doc, property);
+    if (type === "object") {
       // Deep form bodies need a parser this tool does not ship; report the gap instead of a false pass.
       summary.skipped ??= "form-nesting";
-      out[key] = value;
-      continue;
+      return value;
     }
-    if (propertyType === "array") {
+    if (type === "array") {
       if (Array.isArray(value)) {
-        out[key] = value.map(entry => (typeof entry === "string" ? coerceScalar(doc, entry.trim(), propertyNode?.items) : entry));
-        continue;
+        return value.map(entry => (typeof entry === "string" ? coerceScalar(doc, entry.trim(), items) : entry));
       }
       if (typeof value === "string") {
-        out[key] = value.split(",").map(entry => coerceScalar(doc, entry.trim(), propertyNode?.items));
-        continue;
+        return value.split(",").map(entry => coerceScalar(doc, entry.trim(), items));
       }
     }
     const scalar = Array.isArray(value) ? value[value.length - 1] : value;
-    out[key] = typeof scalar === "string" ? coerceScalar(doc, scalar, property) : scalar;
-  }
-  return out;
+    return typeof scalar === "string" ? coerceScalar(doc, scalar, property) : scalar;
+  };
+  // fromEntries defines own properties, so a field called `__proto__` stays an ordinary field.
+  return Object.fromEntries(Object.entries(body as Record<string, unknown>).map(([key, value]) => [key, coerce(key, value)]));
 }
 
 /* ------------------------------------------------------------------ bodies */
@@ -561,8 +586,7 @@ export function createValidator(doc: any, specId: string, specVersion?: string):
     const summary: ValidationSummary = { request: [] };
 
     for (const param of plan.params) {
-      const { node: schema } = deref(doc, param.schema);
-      const type = typeOf(schema);
+      const { type } = shapeOf(doc, param.schema);
       if (isSpreadObject(param, type)) {
         // `deepObject` keys can at least be seen; exploded form objects cannot be told from other keys.
         const deep = param.style === "deepObject" && param.in === "query";

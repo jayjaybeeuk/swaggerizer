@@ -88,16 +88,16 @@ function sample(schemaIn: Json, ctx: SampleContext): Json {
   if (ctx.depth > MAX_DEPTH) return undefined;
 
   let schema = schemaIn;
-  let pushed: string | undefined;
-  if (schema && typeof schema.$ref === "string") {
-    if (ctx.stack.includes(schema.$ref)) return undefined; // recursive schema: stop here
-    const ref: string = schema.$ref;
-    pushed = ref;
-    ctx.stack.push(ref);
-    schema = resolvePointer(ctx.doc, ref) ?? {};
-  }
-
+  const depth = ctx.stack.length;
   try {
+    // A component can be a bare alias of another one, so follow the whole `$ref` chain.
+    while (schema && typeof schema.$ref === "string") {
+      const ref: string = schema.$ref;
+      if (ctx.stack.includes(ref)) return undefined; // recursive schema: stop here
+      ctx.stack.push(ref);
+      schema = resolvePointer(ctx.doc, ref) ?? {};
+    }
+
     if (schema.example !== undefined) return schema.example;
     if (Array.isArray(schema.examples) && schema.examples.length > 0) return schema.examples[0];
     if (schema.const !== undefined) return schema.const;
@@ -159,7 +159,7 @@ function sample(schemaIn: Json, ctx: SampleContext): Json {
         return schema.properties ? sampleObject(schema, next) : {};
     }
   } finally {
-    if (pushed) ctx.stack.pop();
+    ctx.stack.length = depth;
   }
 }
 
