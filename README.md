@@ -222,6 +222,22 @@ Open **http://localhost:8080/swaggerizer/** while `serve` is running:
 
 The admin page and API have no authentication, so only run Swaggerizer on networks you trust.
 
+### Who can call the admin API
+
+Without extra settings, the admin page and API answer:
+
+- the admin page itself, and tools that send no `Origin` (curl, tests, MSW in Node);
+- apps on `localhost`, `*.localhost`, `127.0.0.1` or `[::1]`, on any port;
+- links you open from another site in your browser.
+
+The server must also be addressed as `localhost` or by IP address, which stops a hostile domain being pointed at your machine. Anything else gets a `403`. To allow it, repeat `--allow-origin` (or set `allowOrigins` in the config file):
+
+```bash
+swaggerizer serve --folder ./specs --allow-origin https://app.example.test --allow-origin devbox
+```
+
+An origin (`https://app.example.test`) must match exactly. A hostname (`devbox`, a Docker service name, your machine's `.local` name) matches any scheme and port. `'*'` turns the checks off. These checks don't apply to the mock routes, which answer every origin.
+
 ## Generated code
 
 ```bash
@@ -455,6 +471,7 @@ The [design notes](https://github.com/jayjaybeeuk/swaggerizer/blob/main/docs/req
 
 ```
 swaggerizer serve     [--config <file>] [--folder <files|dirs|urls…>] [-H 'Name: value'] [--port 8080] [--host] [--endpoint swaggerizer]
+                      [--allow-origin <origin|host>…]
                       [--no-ui] [--proxy <url>] [--delay <ms>] [--fallback <url>] [--state-file <file>]
                       [--generated <dir>] [--watch] [--validate off|warn|enforce] [--silent]
 swaggerizer generate  [--config <file>] [--folder …] [-H 'Name: value'] [--output src/api] [--client fetch] [--base-url <url>]

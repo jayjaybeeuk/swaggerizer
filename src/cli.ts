@@ -81,6 +81,11 @@ export async function run(argv = process.argv): Promise<void> {
           .option("port", { alias: "p", type: "number", describe: "port to listen on (default 8080)" })
           .option("host", { type: "string", describe: "interface to bind (default: all)" })
           .option("endpoint", { type: "string", describe: "path of the admin API and page (default swaggerizer)" })
+          .option("allow-origin", {
+            type: "string",
+            array: true,
+            describe: "origin or hostname allowed to call the admin API, besides localhost ('*' for any)"
+          })
           .option("ui", { type: "boolean", default: true, describe: "serve the admin page (disable with --no-ui)" })
           .option("proxy", { type: "string", describe: "upstream base URL for 'Real API' mode (default: each spec's servers URL)" })
           .option("delay", { type: "number", describe: "default latency for every operation, in ms" })
@@ -103,6 +108,7 @@ export async function run(argv = process.argv): Promise<void> {
           port: args.port ?? config?.port ?? 8080,
           host: args.host ?? config?.host,
           endpoint: args.endpoint ?? config?.endpoint,
+          allowOrigins: (args["allow-origin"] as string[] | undefined) ?? config?.allowOrigins,
           ui: args.ui,
           proxy: args.proxy,
           delay: args.delay ?? config?.delay,

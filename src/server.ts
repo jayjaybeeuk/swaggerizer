@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
+import { createAdminAccess } from "./access";
 import { registerAdmin, type AdminRequest } from "./admin";
 import { diffContracts, type Contract } from "./contract";
 import {
@@ -84,6 +85,11 @@ export interface SwaggerizerOptions {
   watch?: boolean;
   /** Add permissive CORS headers (default true). */
   cors?: boolean;
+  /**
+   * Who may call the admin API besides loopback origins and the admin page: origins
+   * (`https://app.example.test`), hostnames (`devbox`) or `*` for anyone.
+   */
+  allowOrigins?: string[];
   /** Per-spec settings (aliases, overlays, handlers, proxy) keyed by spec id. */
   specConfigs?: Record<string, SpecConfig>;
   /** Default latency for every operation, in ms. */
@@ -196,6 +202,8 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
   const silent = Boolean(options.silent);
   const endpoint = (options.endpoint || "swaggerizer").replace(/^\/+|\/+$/g, "") || "swaggerizer";
   const basePath = `/${endpoint}`;
+  const access = createAdminAccess(options.allowOrigins);
+  const refused = new Set<string>();
 
   const specs = new Map<string, SpecRecord>();
   const sources: Source[] = [];
@@ -803,6 +811,21 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
   });
 
   function handler(req: http.IncomingMessage, res: http.ServerResponse, next?: () => void) {
+    const url = requestUrl(req.url);
+    const isAdmin = url.pathname === basePath || url.pathname.startsWith(basePath + "/");
+
+    // Before any CORS header is set, so a refused caller cannot read anything, preflight included.
+    const refusal = isAdmin ? access.refusal(req.method || "GET", req.headers) : undefined;
+    if (refusal) {
+      // Say how to fix it, once per cause, without letting a caller flood the terminal or memory.
+      if (refused.size < 20 && !refused.has(refusal)) {
+        refused.add(refusal);
+        log(silent, `Refused an admin request. ${refusal} If you trust it, add it with --allow-origin.`);
+      }
+      sendJson(res, 403, { error: `${refusal} Start swaggerizer with --allow-origin to allow it.` });
+      return;
+    }
+
     if (options.cors !== false) {
       const origin = req.headers.origin as string | undefined;
       res.setHeader("Access-Control-Allow-Origin", origin || "*");
@@ -818,9 +841,6 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
         return;
       }
     }
-
-    const url = requestUrl(req.url);
-    const isAdmin = url.pathname === basePath || url.pathname.startsWith(basePath + "/");
 
     (async () => {
       if (isAdmin) {
