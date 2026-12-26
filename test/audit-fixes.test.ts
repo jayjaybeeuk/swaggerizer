@@ -97,3 +97,62 @@ test("pull fails on ids it cannot pull", async () => {
   const result = await pull({ config: { specs: { local: { file: "local.yaml" } } }, only: ["local", "nope"], silent: true });
   assert.deepEqual(result.failed.map(f => f.id), ["local", "nope"]);
 });
+
+/** Issues for one query parameter, or one urlencoded body, described by `schema`. */
+function check(schema: any, input: string, where: "query" | "body" = "query") {
+  const spec = {
+    openapi: "3.1.0",
+    components: { schemas: { Base: { type: "object", properties: { k: { type: "string" } } } } },
+    paths: {
+      "/p": {
+        get: { parameters: [{ name: "v", in: "query", schema }] },
+        post: { requestBody: { content: { [form]: { schema } } } }
+      }
+    }
+  };
+  const fields = new URLSearchParams(input);
+  return createValidator(spec, "one", "3.1.0").validateRequest(op(where === "query" ? "get" : "post"), {
+    params: {},
+    headers: {},
+    query: where === "query" ? fields : new URLSearchParams(),
+    ...(where === "body" ? { body: Object.fromEntries(fields), contentType: form } : {})
+  });
+}
+
+test("an optional object-or-scalar parameter is still checked, whatever the branch order", () => {
+  for (const scalar of [{ type: "boolean" }, int]) {
+    for (const anyOf of [[{ type: "object" }, scalar], [scalar, { type: "object" }]]) {
+      assert.ok(check({ anyOf }, "v=garbage").request.length > 0);
+    }
+  }
+});
+
+test("a number or keyword union accepts both", () => {
+  const schema = { anyOf: [int, { type: "string", enum: ["all"] }] };
+  const inForm = { type: "object", properties: { v: schema } };
+  for (const input of ["v=5", "v=all"]) {
+    assert.deepEqual(check(schema, input).request, []);
+    assert.deepEqual(check(inForm, input, "body").request, []);
+  }
+  assert.ok(check(schema, "v=some").request.length > 0);
+  assert.deepEqual(check({ type: "array", items: schema }, "v=5&v=all").request, []);
+});
+
+test("branches that share a field or item name are all considered", () => {
+  const variant = (k: string, v: object) => ({ required: ["k"], properties: { k: { const: k }, v } });
+  const union = { type: "object", oneOf: [variant("a", { type: "string" }), variant("b", int)] };
+  assert.deepEqual(check(union, "k=b&v=5", "body").request, []);
+  assert.deepEqual(check(union, "k=a&v=5", "body").request, []);
+  const refined = { allOf: [{ type: "object", properties: { v: { description: "x" } } }, { type: "object", properties: { v: int } }] };
+  assert.deepEqual(check(refined, "v=5", "body").request, []);
+  const lists = { anyOf: [{ type: "array", items: { type: "string", enum: ["a"] } }, { type: "array", items: int }] };
+  assert.deepEqual(check(lists, "v=5").request, []);
+  assert.deepEqual(check({ $ref: "#/components/schemas/Base", properties: { m: int } }, "m=2", "body").request, []);
+});
+
+test("repeated values are all checked for a scalar-or-array parameter", () => {
+  const schema = { oneOf: [int, { type: "array", items: int }] };
+  assert.deepEqual(check(schema, "v=1").request, []);
+  assert.deepEqual(check(schema, "v=1&v=2").request, []);
+  assert.ok(check(schema, "v=1&v=x").request.length > 0);
+});
