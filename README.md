@@ -221,11 +221,26 @@ Open **http://localhost:8080/swaggerizer/** while `serve` is running:
 - **Contract changes.** A banner lists breaking changes, warnings, new and removed operations whenever the specs differ from the generated code (`--generated`) or changed since they were last loaded.
 - **Specs.** Turn whole files on or off. When two enabled specs declare the same route, the first one wins and the other is marked *shadowed*.
 - **Reload specs.** Re-read the files from disk, or start with `--watch` to reload automatically.
+- **Live status and Pull latest.** Specs with both `source` and `file` in the [config file](#config-file) show a green light when the file is in step with the live spec and a red one when it isn't. See [Pulling from the admin page](#pulling-from-the-admin-page).
 - **Live requests.** A log of calls to the mock, including requests answered by MSW in a browser or test (tagged `msw`).
 
 ![POST /pets opened in the admin page: the 400 badSpecies response is selected, with its preview and a form to try the request](docs/images/admin-expanded.png)
 
 The admin page and API have no authentication, so only run Swaggerizer on networks you trust.
+
+### Pulling from the admin page
+
+A spec with a `source` shows its live address next to its local path (credentials and query values are hidden). With a `file` as well, the Specs panel also shows:
+
+- **A status light**, checked when the page opens and again when the spec file changes and is reloaded: green is in step, red is out of step, amber means the live spec could not be fetched or read. Formatting-only differences count as in step. Checking writes nothing to your spec file.
+- **A ✓ or ⚠ icon.** Click it for the number of contract changes and the details, with breaking ones marked. **Check again** is there too.
+- **Pull latest.** Does what `swaggerizer pull <id>` does, with the same headers and `include` / `exclude` filtering, then reloads. Scenario choices are kept for operations that still exist. If the download fails or doesn't parse, the existing file is kept and the mock keeps serving it.
+
+With more than one such spec, **Pull all** pulls them together. Each gets its own result, so one failing download doesn't stop the others.
+
+Pulling updates the spec file only. **Generated code is not updated until you run `swaggerizer generate`.**
+
+This works under `serve` and when [embedded](#embedding-with-a-config-file) with `createSwaggerizerFromConfig` or `loadConfig`. Only the `source` URLs in your config are ever fetched.
 
 ### Who can call the admin API
 
@@ -564,6 +579,8 @@ All routes live under `/swaggerizer` (change the path with `--endpoint`).
 | `GET` `POST` | `/api/reset` | `{}` or `{ method, route }` | Restore defaults |
 | `POST` | `/api/spec` | `{ id, enabled }` | Turn a spec on or off |
 | `POST` | `/api/reload` | – | Re-read specs from disk |
+| `POST` | `/api/live` | `{}` or `{ id }` | Compare spec files with their `source` without writing them. JSON only |
+| `POST` | `/api/pull` | `{}` or `{ id }` | Pull the configured `source` into `file` and reload. Returns a result per spec and the new state. JSON only |
 | `GET` | `/api/changes` | – | Contract-change reports |
 | `GET` | `/api/log?since=<id>` | – | Requests received after `id` |
 | `POST` | `/api/log` | entry or array | Lets MSW report requests it answered |

@@ -182,3 +182,34 @@ describe("GitHub workflow Node versions", () => {
     assert.ok(checked > 0, `no literal node-version entries found in ${workflowsDir}`);
   });
 });
+
+// What a consuming app installs and bundles. `npm test` builds dist first.
+describe("published files", () => {
+  const dist = path.join(root, "dist");
+
+  test("no source or declaration maps are built", () => {
+    const maps = (readdirSync(dist, { recursive: true }) as string[]).filter(file => file.endsWith(".map"));
+    assert.deepEqual(maps, []);
+  });
+
+  for (const entry of ["msw", "debug-menu", "config"]) {
+    for (const ext of [".mjs", ".js"]) {
+      test(`${entry}${ext} pulls no Node or server code into a browser app`, () => {
+        const seen = new Set<string>();
+        const packages = new Set<string>();
+        const visit = (file: string) => {
+          if (seen.has(file)) return;
+          seen.add(file);
+          const code = readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+          for (const [, id] of code.matchAll(/(?:^(?:import|export)\b[^'"\n]*|\brequire\(|\bimport\()\s*['"]([^'"]+)['"]/gm)) {
+            if (id.startsWith(".")) visit(path.resolve(path.dirname(file), id));
+            else packages.add(id);
+          }
+          assert.doesNotMatch(code, /\/api\/pull|node:/, file);
+        };
+        visit(path.join(dist, entry + ext));
+        assert.deepEqual([...packages].filter(id => id !== "msw"), []);
+      });
+    }
+  }
+});
