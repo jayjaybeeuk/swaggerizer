@@ -109,6 +109,20 @@ describe("pulling the live spec from the admin API", () => {
     assert.equal((await fetch(`http://127.0.0.1:${port}/pets`)).status, 500);
   });
 
+  test("waits for a spec file that is briefly held open, as Windows requires", async context => {
+    const rename = fs.renameSync;
+    let attempts = 0;
+    context.mock.method(fs, "renameSync", (from: fs.PathLike, to: fs.PathLike) => {
+      if (++attempts < 3) throw Object.assign(new Error("EPERM: operation not permitted, rename"), { code: "EPERM" });
+      rename(from, to);
+    });
+    live.body = spec(["/vets"]);
+    const [result] = (await post("/api/pull", { id: "pets" })).json.results;
+    assert.equal(result.error, undefined);
+    assert.equal(attempts, 3);
+    assert.equal(fs.readFileSync(file, "utf8"), live.body);
+  });
+
   test("reports no changes", async () => {
     const [result] = (await post("/api/pull")).json.results;
     assert.deepEqual(result, { id: "pets", status: LIVE_STATUS.current, updated: false });
@@ -187,8 +201,8 @@ describe("pulling the live spec from the admin API", () => {
     assert.ok(checks.every(r => r.status === LIVE_STATUS.behind));
 
     const [first, second] = await Promise.all([many.pullLatest("one"), many.pullLatest("two")]);
-    assert.equal(first.results[0].updated, true);
-    assert.equal(second.results[0].updated, true);
+    assert.equal(first.results[0].updated, true, first.results[0].error);
+    assert.equal(second.results[0].updated, true, second.results[0].error);
 
     const revision = (id: string) => many.getState().specs.find(s => s.id === id)!.revision;
     const untouched = revision("one");
