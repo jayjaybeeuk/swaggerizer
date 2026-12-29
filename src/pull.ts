@@ -58,6 +58,21 @@ async function sameDocument(a: string, b: string): Promise<boolean> {
   }
 }
 
+/**
+ * Windows refuses to rename over a file while something else has it open (a reload reading it, an
+ * editor, a virus scanner), so give the holder a moment to let go.
+ */
+async function replaceFile(from: string, to: string): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return fs.renameSync(from, to);
+    } catch (err: any) {
+      if (attempt >= 10 || !["EPERM", "EACCES", "EBUSY"].includes(err?.code)) throw err;
+      await new Promise(resolve => setTimeout(resolve, attempt * 20));
+    }
+  }
+}
+
 /** Keeps temporary files apart when a check and a pull of one spec overlap. */
 let pulls = 0;
 
@@ -148,7 +163,7 @@ export async function pull(options: PullOptions): Promise<PullResult> {
         continue;
       }
       try {
-        fs.renameSync(tmp, file);
+        await replaceFile(tmp, file);
       } catch (err) {
         fs.rmSync(tmp, { force: true });
         throw err;
