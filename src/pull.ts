@@ -1,6 +1,7 @@
 /* `swaggerizer pull`: refresh committed spec files from their source URLs (Node only). */
 import fs from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { diffContracts, formatReport } from "./contract";
 import type { SwaggerizerConfig } from "./config";
 import { mergeHeaders, specRequestHeaders } from "./headers";
@@ -19,6 +20,8 @@ export interface PullOptions {
   silent?: boolean;
   color?: boolean;
   verbose?: boolean;
+  /** Report what a pull would change without writing the spec file. */
+  dryRun?: boolean;
 }
 
 export interface PullResult {
@@ -44,6 +47,19 @@ async function trimmedText(spec: AnalysedSpec, ext: "json" | "yaml"): Promise<st
   const { dump } = await import("js-yaml");
   return dump(doc, { noRefs: true, lineWidth: -1 });
 }
+
+/** Same document, whatever the indentation, line endings or JSON/YAML style. */
+async function sameDocument(a: string, b: string): Promise<boolean> {
+  const { load } = await import("js-yaml");
+  try {
+    return isDeepStrictEqual(load(a.replace(/^\uFEFF/, "")), load(b));
+  } catch {
+    return false;
+  }
+}
+
+/** Keeps temporary files apart when a check and a pull of one spec overlap. */
+let pulls = 0;
 
 export async function pull(options: PullOptions): Promise<PullResult> {
   const say = (m: string) => {
@@ -89,9 +105,15 @@ export async function pull(options: PullOptions): Promise<PullResult> {
         continue;
       }
 
+      // A formatting-only difference is not worth calling out of step.
+      if (options.dryRun && before !== undefined && (await sameDocument(before, text))) {
+        unchanged();
+        continue;
+      }
+
       // Compare contracts so a pull says what moved, not just that bytes changed.
       // Same extension as the target so the parser picks the right format.
-      const tmp = path.join(path.dirname(file), `.pulling-${path.basename(file)}`);
+      const tmp = path.join(path.dirname(file), `.pulling-${process.pid}-${++pulls}-${path.basename(file)}`);
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(tmp, text);
       let report: ChangeReport | undefined;
@@ -100,7 +122,7 @@ export async function pull(options: PullOptions): Promise<PullResult> {
         if (trim) {
           for (const warning of next.warnings.filter(w => /matches no operation/.test(w))) say(`  ! ${id}: ${warning}`);
           text = await trimmedText(next, ext);
-          if (before === text) {
+          if (before === text || (options.dryRun && before !== undefined && (await sameDocument(before, text)))) {
             fs.rmSync(tmp, { force: true });
             unchanged();
             continue;
@@ -120,7 +142,17 @@ export async function pull(options: PullOptions): Promise<PullResult> {
         fs.rmSync(tmp, { force: true });
         throw err;
       }
-      fs.renameSync(tmp, file);
+      if (options.dryRun) {
+        fs.rmSync(tmp, { force: true });
+        result.pulled.push({ id, file, changed: true, ...(report ? { report } : {}) });
+        continue;
+      }
+      try {
+        fs.renameSync(tmp, file);
+      } catch (err) {
+        fs.rmSync(tmp, { force: true });
+        throw err;
+      }
       say(before === undefined ? `${id}: saved ${path.relative(process.cwd(), file)}` : `${id}: updated ${path.relative(process.cwd(), file)}`);
       if (report) say(formatReport(report, { color: options.color, verbose: options.verbose }).replace(/^/gm, "  ") + "\n");
       result.pulled.push({ id, file, changed: true, ...(report ? { report } : {}) });

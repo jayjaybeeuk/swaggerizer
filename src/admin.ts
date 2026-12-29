@@ -7,6 +7,7 @@
 import type http from "node:http";
 import { decodeSegment } from "./config";
 import { createUiAssetServer, type UiAsset } from "./ui-assets";
+import type { LiveResult } from "./live";
 import type {
   OperationState,
   RequestLogEntry,
@@ -25,6 +26,8 @@ export interface AdminContext {
   reset: (filter?: { method?: string; route?: string }) => number;
   setSpecEnabled: (id: string, enabled: boolean) => SpecSummary;
   reload: () => Promise<SwaggerizerState>;
+  checkLive: (id?: string) => Promise<LiveResult[]>;
+  pullLatest: (id?: string) => Promise<{ results: LiveResult[]; state: SwaggerizerState }>;
   getRequestLog: (sinceId?: number) => RequestLogEntry[];
   /** Changes when the process does, so a page can tell the log's ids restarted. */
   logEpoch: string;
@@ -197,6 +200,19 @@ export function registerAdmin(ctx: AdminContext) {
 
       if (method === "POST" && path === "/api/reload") {
         sendJson(res, 200, await ctx.reload());
+        return true;
+      }
+
+      // Both make the server fetch the configured sources, and a pull writes files.
+      if (method === "POST" && (path === "/api/live" || path === "/api/pull")) {
+        // A form on another site cannot send JSON, and a script that does is preflighted.
+        if (!/^\s*application\/json\s*(;|$)/i.test(req.contentType ?? "")) {
+          sendJson(res, 415, { error: "Send a JSON body with Content-Type: application/json." });
+          return true;
+        }
+        const id = req.body?.id;
+        if (id !== undefined && typeof id !== "string") throw new Error("`id` must be a string.");
+        sendJson(res, 200, path === "/api/pull" ? await ctx.pullLatest(id) : { results: await ctx.checkLive(id) });
         return true;
       }
 

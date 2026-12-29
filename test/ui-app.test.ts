@@ -329,7 +329,8 @@ describe("admin UI (src/ui/app.js)", () => {
       "toasts",
       "reload-btn",
       "reset-all-btn",
-      "clear-log-btn"
+      "clear-log-btn",
+      "live-popover"
     ];
     for (const id of ids) elements.set(id, new MockElement("div", id));
     const connText = new MockElement("span");
@@ -579,7 +580,8 @@ describe("admin UI (src/ui/app.js)", () => {
       "toasts",
       "reload-btn",
       "reset-all-btn",
-      "clear-log-btn"
+      "clear-log-btn",
+      "live-popover"
     ]) {
       elements.set(id, new MockElement("div", id));
     }
@@ -672,5 +674,91 @@ describe("admin UI (src/ui/app.js)", () => {
 
     toggle(cards()[0]).dispatch("click");
     assert.equal(details(cards()[0]).hidden, true);
+  });
+
+  test("checks pullable specs on load, pulls one and shows the result in a popover", async () => {
+    const elements = new Map<string, MockElement>();
+    const element = (id: string) => {
+      if (!elements.has(id)) elements.set(id, new MockElement("div", id));
+      return elements.get(id)!;
+    };
+    const connText = new MockElement("span");
+    connText.className = "conn-text";
+    element("conn").appendChild(connText);
+    const meta = new MockElement("meta");
+    meta.content = "/swaggerizer";
+
+    const state = makeState();
+    Object.assign(state.specs[0], { pullable: true, live: "https://api.example/spec.json", localPath: "specs/pets.yaml" });
+    const report = state.changes[0];
+    const calls: Array<[string, unknown]> = [];
+    const answers: Record<string, unknown> = {
+      "/swaggerizer/api/live": { results: [{ id: "pets", status: "behind", updated: false, report }] },
+      "/swaggerizer/api/pull": { results: [{ id: "pets", status: "current", updated: true, report }], state }
+    };
+
+    const context = vm.createContext({
+      URLSearchParams,
+      document: {
+        hidden: false,
+        createElement: (tag: string) => new MockElement(tag),
+        createTextNode: (text: string) => ({ text }),
+        getElementById: (id: string) => {
+          for (const root of elements.values()) {
+            const found = root.walk(e => e.id === id)[0];
+            if (found) return found;
+          }
+          return /^(pull|live)-(pets|users|all)$/.test(id) ? null : element(id);
+        },
+        querySelector: () => meta,
+        addEventListener: () => {}
+      },
+      location: { origin: "http://localhost:8080" },
+      fetch: async (url: string, init?: any) => {
+        if (init?.method === "POST") calls.push([url, JSON.parse(init.body)]);
+        const json = answers[url] ?? (url.includes("/api/log") ? { entries: [] } : state);
+        return { ok: true, status: 200, json: async () => structuredClone(json) };
+      },
+      setInterval: () => 0,
+      setTimeout: () => 0
+    });
+    new vm.Script(appJsSource).runInContext(context);
+    await flush();
+
+    const specList = () => element("spec-list").textAll();
+    assert.match(specList(), /https:\/\/api\.example\/spec\.json/);
+    assert.match(specList(), /Out of step with live/);
+    assert.deepEqual(calls, [["/swaggerizer/api/live", { id: "pets" }]]);
+
+    element("spec-list").walk(e => e.id === "live-pets")[0].dispatch("click");
+    assert.equal(element("live-popover").hidden, false);
+    assert.match(element("live-popover").textAll(), /1 contract change: 1 breaking/);
+
+    element("spec-list").walk(e => e.id === "pull-pets")[0].dispatch("click");
+    await flush();
+    assert.deepEqual(calls[1], ["/swaggerizer/api/pull", { id: "pets" }]);
+    assert.equal(calls.length, 2);
+    assert.match(specList(), /In step with live/);
+    assert.match(element("live-popover").textAll(), /swaggerizer generate/);
+    assert.match(element("live-popover").textAll(), /Operation removed/);
+
+    // A second pullable spec: Pull all appears, sends no id and keeps a result per spec.
+    Object.assign(state.specs[1], { pullable: true, live: "https://api.example/users.json", revision: "1" });
+    answers["/swaggerizer/api/live"] = { results: [{ id: "users", status: "current", updated: false }] };
+    answers["/swaggerizer/api/pull"] = {
+      results: [
+        { id: "pets", status: "current", updated: false },
+        { id: "users", status: "failed", updated: false, error: "answered 500" }
+      ],
+      state
+    };
+    element("spec-list").walk(e => e.id === "pull-pets")[0].dispatch("click");
+    await flush();
+    element("spec-list").walk(e => e.id === "pull-all")[0].dispatch("click");
+    await flush();
+    assert.deepEqual(calls.at(-1), ["/swaggerizer/api/pull", {}]);
+    assert.match(element("toasts").textAll(), /Pulled 2 specs: 0 updated, 1 already up to date, 1 failed/);
+    assert.match(specList(), /Pull failed/);
+    assert.match(specList(), /In step with live/);
   });
 });

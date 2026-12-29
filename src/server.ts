@@ -1,4 +1,5 @@
 /* The Swaggerizer mock server: serves every loaded spec and exposes the admin API + page. */
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -33,6 +34,7 @@ import {
 } from "./validate";
 import { CONTRACT_FILE, isUrl, outputDirs } from "./paths";
 import { specRequestHeaders } from "./headers";
+import { pull } from "./pull";
 import { loadConfig as readConfigFile } from "./load-config";
 import {
   applyDefaults,
@@ -46,6 +48,7 @@ import {
   type SpecConfig,
   type SwaggerizerConfig
 } from "./config";
+import { LIVE_STATUS, type LiveResult } from "./live";
 import type {
   ChangeReport,
   OperationState,
@@ -111,6 +114,7 @@ interface SpecRecord extends AnalysedSpec {
   enabled: boolean;
   loadedAt: string;
   error?: string;
+  revision?: string;
 }
 
 type Source = { kind: "folder" | "file" | "url"; path: string; id?: string };
@@ -122,6 +126,10 @@ export interface Swaggerizer {
   /** Load every spec declared in a swaggerizer.config.ts. */
   loadConfig: (config: SwaggerizerConfig) => Promise<SwaggerizerState>;
   reload: () => Promise<SwaggerizerState>;
+  /** Compare spec files with their `source` URLs without writing anything (default: every pullable spec). */
+  checkLive: (id?: string) => Promise<LiveResult[]>;
+  /** Download the configured `source` into `file`, then reload (default: every pullable spec). */
+  pullLatest: (id?: string) => Promise<{ results: LiveResult[]; state: SwaggerizerState }>;
   getState: () => SwaggerizerState;
   select: (selection: ScenarioSelection | ScenarioSelection[]) => OperationState[];
   reset: (filter?: { method?: string; route?: string }) => number;
@@ -178,6 +186,24 @@ export function parseRequestBody(raw: Buffer, contentType: string | undefined): 
     return JSON.parse(text);
   } catch {
     throw new Error("Request body is not valid JSON.");
+  }
+}
+
+/** Relative to the working directory when inside it: a path full of `../` is harder to read than the full one. */
+function localPath(file: string): string {
+  const relative = path.relative(process.cwd(), file);
+  return !relative || relative.startsWith("..") ? file : relative;
+}
+
+/** A source URL safe to show: the admin API has no authentication. */
+function redactUrl(value: string): string {
+  try {
+    const url = new URL(value);
+    if (url.username || url.password) url.username = url.password = "";
+    for (const key of new Set(url.searchParams.keys())) url.searchParams.set(key, "***");
+    return url.toString();
+  } catch {
+    return value;
   }
 }
 
@@ -302,6 +328,15 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
     };
   }
 
+  /** The config entry to pull a spec with, when it has both `source` and `file` and serves one of them. */
+  function pullConfigFor(spec: SpecRecord): (SpecConfig & { source: string; file: string }) | undefined {
+    const cfg = configFor(spec.id);
+    if (!Object.hasOwn(specConfigs, spec.id) || !cfg.source || !cfg.file) return undefined;
+    const file = path.resolve(cfg.file);
+    // `source` is what a configured spec is served from until its file has been pulled.
+    return spec.file === file || spec.file === cfg.source ? { ...cfg, source: cfg.source, file } : undefined;
+  }
+
   /** Where "Real API" requests go; `proxy: false` on a spec means nowhere, whatever else is set. */
   function upstreamFor(spec: SpecRecord): string | undefined {
     const own = configFor(spec.id).proxy;
@@ -318,11 +353,14 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
       specVersion: spec.specVersion,
       enabled: spec.enabled,
       loadedAt: spec.loadedAt,
+      ...(spec.revision ? { revision: spec.revision } : {}),
       ...(spec.error ? { error: spec.error } : {}),
       warnings: spec.warnings,
       basePaths: spec.basePaths,
       ...(configFor(spec.id).aliases ? { aliases: configFor(spec.id).aliases } : {}),
-      ...(isUrl(spec.file) ? { source: spec.file } : {}),
+      ...(isUrl(spec.file) ? { source: spec.file } : { localPath: localPath(spec.file) }),
+      ...(configFor(spec.id).source ? { live: redactUrl(configFor(spec.id).source!) } : {}),
+      ...(pullConfigFor(spec) ? { pullable: true } : {}),
       proxyTarget: upstreamFor(spec),
       operationCount: spec.operations.length
     };
@@ -460,7 +498,8 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
     const usedIds = new Set<string>();
 
     for (const { file, id: configuredId } of await wantedFiles()) {
-      const before = previous.get(file);
+      // By id too: a pulled spec moves from its URL to its file.
+      const before = previous.get(file) ?? ordered().find(s => s.id === configuredId);
       let id = configuredId ?? before?.id ?? specIdFor(file);
       for (let n = 2; usedIds.has(id); n++) id = `${specIdFor(file)}-${n}`;
       usedIds.add(id);
@@ -485,7 +524,8 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
           analysed.warnings.push(`validateIgnore entry '${key}' matches no operation`);
         }
         const enabled = before ? before.enabled : !disabled.has(id);
-        next.set(id, { ...analysed, enabled, loadedAt: new Date().toISOString() });
+        const revision = createHash("sha1").update(JSON.stringify([analysed.doc, analysed.removed])).digest("hex").slice(0, 12);
+        next.set(id, { ...analysed, enabled, revision, loadedAt: new Date().toISOString() });
         if (before && !before.error) {
           const report = diffContracts(before.contract, analysed.contract, "previous-load");
           if (report.changes.length) {
@@ -544,6 +584,8 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
     try {
       const watcher = fs.watch(folder, (_event, filename) => {
         if (name && filename && filename !== name) return;
+        // A live check's temporary file is not a spec change.
+        if (filename && String(filename).startsWith(".pulling-")) return;
         if (timer) {
           clearTimeout(timer);
           watchTimers.delete(timer);
@@ -598,6 +640,74 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
       }
     }
     return reload();
+  }
+
+  /* ------------------------------------------------------------------ live specs */
+
+  /** The specs a live check or pull applies to. Only ids are accepted: URLs come from the config. */
+  function pullTargets(id?: string): Array<{ id: string; cfg: SpecConfig & { source: string; file: string } }> {
+    const targets = ordered().flatMap(spec => {
+      const cfg = pullConfigFor(spec);
+      return cfg && (id === undefined || spec.id === id) ? [{ id: spec.id, cfg }] : [];
+    });
+    if (id !== undefined && targets.length === 0) {
+      throw new Error(specs.has(id) ? `Spec '${id}' needs both \`source\` and \`file\` in the config to be pulled.` : `No spec with id '${id}' is loaded.`);
+    }
+    return targets;
+  }
+
+  async function pullOne(id: string, cfg: SpecConfig & { source: string; file: string }, dryRun: boolean): Promise<LiveResult> {
+    const { pulled, failed } = await pull({
+      config: { specs: { [id]: cfg }, headers: configHeaders },
+      headers: options.headers,
+      dryRun,
+      silent: true
+    });
+    if (failed.length) {
+      const error = failed[0].error.split(cfg.source).join(redactUrl(cfg.source)).split("\n")[0];
+      return { id, status: LIVE_STATUS.failed, updated: false, error };
+    }
+    const { changed, report } = pulled[0];
+    return {
+      id,
+      status: dryRun && changed ? LIVE_STATUS.behind : LIVE_STATUS.current,
+      updated: !dryRun && changed,
+      ...(report ? { report } : {})
+    };
+  }
+
+  async function checkLive(id?: string): Promise<LiveResult[]> {
+    return Promise.all(pullTargets(id).map(target => pullOne(target.id, target.cfg, true)));
+  }
+
+  /** Pulls of one spec queue up, so two cannot write its file at once. Different specs run together. */
+  const pullChains = new Map<string, Promise<unknown>>();
+
+  async function pullSpec(id: string, cfg: SpecConfig & { source: string; file: string }): Promise<LiveResult> {
+    const result = await pullOne(id, cfg, false);
+    if (result.error) {
+      log(silent, `${id}: could not pull – ${result.error}`);
+      return result;
+    }
+    log(silent, `${id}: ${result.updated ? "pulled the latest spec" : "already up to date"}`);
+    const fromUrl = sources.findIndex(s => s.kind === "url" && s.id === id && s.path === cfg.source);
+    if (fromUrl >= 0) {
+      sources[fromUrl] = { kind: "file", path: cfg.file, id };
+      watch(cfg.file, "file");
+    }
+    return result;
+  }
+
+  async function pullLatest(id?: string): Promise<{ results: LiveResult[]; state: SwaggerizerState }> {
+    const results = await Promise.all(
+      pullTargets(id).map(target => {
+        const run = () => pullSpec(target.id, target.cfg);
+        const next = (pullChains.get(target.id) ?? Promise.resolve()).then(run, run);
+        pullChains.set(target.id, next.catch(() => undefined));
+        return next;
+      })
+    );
+    return { results, state: await reload() };
   }
 
   /* ------------------------------------------------------------------ mock serving */
@@ -849,6 +959,8 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
     reset,
     setSpecEnabled,
     reload,
+    checkLive,
+    pullLatest,
     getRequestLog,
     logEpoch,
     recordRequest,
@@ -968,6 +1080,8 @@ export function createSwaggerizer(options: SwaggerizerOptions = {}): Swaggerizer
     load,
     loadConfig,
     reload,
+    checkLive,
+    pullLatest,
     getState,
     select,
     reset,

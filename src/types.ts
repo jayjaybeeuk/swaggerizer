@@ -148,6 +148,14 @@ export interface SpecSummary {
   aliases?: Record<string, string>;
   /** Where the spec was loaded from when it is not a local file. */
   source?: string;
+  /** The configured `source` URL the spec is pulled from, with any credentials and query values hidden. */
+  live?: string;
+  /** `file` relative to the working directory, when the spec is read from disk. */
+  localPath?: string;
+  /** Changes when the loaded document does. */
+  revision?: string;
+  /** The spec has both `source` and `file`, so it can be compared with live and pulled. */
+  pullable?: boolean;
   proxyTarget?: string;
   operationCount: number;
 }

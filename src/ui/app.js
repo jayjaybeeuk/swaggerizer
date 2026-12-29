@@ -7,6 +7,9 @@
   var STATE_POLL_MS = 3000;
   var LOG_POLL_MS = 1500;
   var LOG_KEEP = 100;
+  // Mirrors LIVE_STATUS in live.ts.
+  var LIVE = { current: "current", behind: "behind", failed: "failed" };
+  var GENERATE_NOTE = "Generated code is not updated until you run `swaggerizer generate`.";
 
   var ui = {
     data: null,
@@ -24,7 +27,13 @@
     logEpoch: null,
     logEntries: [],
     logClearedAt: 0,
-    freshLogIds: new Set()
+    freshLogIds: new Set(),
+    // Live comparison per spec id: the last answer, and which request and load it belongs to.
+    live: new Map(),
+    liveSeq: new Map(),
+    liveSeen: new Map(),
+    pulling: new Set(),
+    openLive: null
   };
 
   var el = {
@@ -40,7 +49,8 @@
     toasts: document.getElementById("toasts"),
     reload: document.getElementById("reload-btn"),
     resetAll: document.getElementById("reset-all-btn"),
-    clearLog: document.getElementById("clear-log-btn")
+    clearLog: document.getElementById("clear-log-btn"),
+    livePopover: document.getElementById("live-popover")
   };
 
   /* ------------------------------------------------------------ helpers */
@@ -197,10 +207,205 @@
     ui.data = state;
     ui.dataSig = sig;
     render();
+    checkStale();
   }
 
   function refreshState() {
     return api("/api/state").then(applyState);
+  }
+
+  /* ------------------------------------------------------------ live specs */
+
+  function nextSeq(id) {
+    var seq = (ui.liveSeq.get(id) || 0) + 1;
+    ui.liveSeq.set(id, seq);
+    return seq;
+  }
+
+  /** Compares every pullable spec whose document changed since it was last compared. */
+  function checkStale() {
+    ui.data.specs.forEach(function (spec) {
+      // Never seen is not the same as seen without a revision (a spec that failed to load).
+      if (spec.pullable && !ui.liveSeen.has(spec.id)) ui.liveSeen.set(spec.id, null);
+      if (!spec.pullable || ui.pulling.has(spec.id) || ui.liveSeen.get(spec.id) === (spec.revision || "")) return;
+      ui.liveSeen.set(spec.id, spec.revision || "");
+      checkLive(spec.id);
+    });
+  }
+
+  function checkLive(id) {
+    var seq = nextSeq(id);
+    ui.live.delete(id);
+    function done(result) {
+      if (ui.liveSeq.get(id) !== seq) return;
+      ui.live.set(id, result);
+      render();
+    }
+    render();
+    return api("/api/live", { id: id }).then(function (res) {
+      done(res.results[0]);
+    }, function (err) {
+      done({ id: id, status: LIVE.failed, error: err.message });
+    });
+  }
+
+  /** Pulls one spec, or every pullable spec when `only` is omitted. */
+  function pullLatest(only) {
+    var specs = only ? [only] : ui.data.specs.filter(function (s) { return s.pullable; });
+    var seqs = {};
+    specs.forEach(function (spec) {
+      seqs[spec.id] = nextSeq(spec.id);
+      ui.pulling.add(spec.id);
+    });
+    ui.openLive = null;
+    render();
+    function done(result) {
+      ui.pulling.delete(result.id);
+      if (ui.liveSeq.get(result.id) !== seqs[result.id]) return;
+      result.pulled = true;
+      ui.live.set(result.id, result);
+    }
+    return api("/api/pull", only ? { id: only.id } : {}).then(function (res) {
+      res.results.forEach(done);
+      // These answers are newer than any check the reload would prompt.
+      res.state.specs.forEach(function (s) { if (seqs[s.id]) ui.liveSeen.set(s.id, s.revision || ""); });
+      if (only) ui.openLive = only.id;
+      applyState(res.state);
+      render();
+      toastPull(specs, res.results);
+    }).catch(function (err) {
+      specs.forEach(function (spec) { done({ id: spec.id, status: LIVE.failed, error: err.message }); });
+      if (only) ui.openLive = only.id;
+      render();
+      toast(err.message, true);
+    });
+  }
+
+  function toastPull(specs, results) {
+    var failed = results.filter(function (r) { return r.error; }).length;
+    var updated = results.filter(function (r) { return r.updated; }).length;
+    if (specs.length === 1) {
+      var name = specs[0].name;
+      if (failed) toast(name + ": could not pull – the existing file is kept", true);
+      else if (updated) toast(name + " updated. " + GENERATE_NOTE);
+      else toast(name + ": already up to date");
+      return;
+    }
+    var summary = "Pulled " + results.length + " specs: " + updated + " updated, " +
+      (results.length - updated - failed) + " already up to date, " + failed + " failed.";
+    toast(summary + (updated ? " " + GENERATE_NOTE : ""), failed > 0);
+  }
+
+  function changeCount(result) {
+    return result && result.report ? result.report.changes.length : 0;
+  }
+
+  function isWarning(result) {
+    return result.status !== LIVE.current || Boolean(result.report && result.report.counts.breaking);
+  }
+
+  function liveLabel(result) {
+    if (!result) return "Checking live…";
+    if (result.status === LIVE.failed) return result.pulled ? "Pull failed" : "Could not check live";
+    if (result.status === LIVE.behind) return "Out of step with live";
+    return "In step with live";
+  }
+
+  function liveSummary(result) {
+    if (result.status === LIVE.failed) {
+      return (result.pulled ? "The existing file is kept and the mock is still serving it. " : "") + (result.error || "");
+    }
+    var report = result.report;
+    if (report && report.changes.length) {
+      return report.changes.length + " contract change" + (report.changes.length === 1 ? "" : "s") + ": " +
+        report.counts.breaking + " breaking, " + report.counts.warning + " warning, " + report.counts.info + " info · " +
+        report.added.length + " new, " + report.removed.length + " removed, " + report.changed.length + " changed";
+    }
+    if (result.status === LIVE.behind) {
+      return report ? "The file differs from live, but there are no contract changes." : "The file differs from live and could not be compared.";
+    }
+    if (result.updated) return report ? "Updated. No contract changes." : "Updated. There was no readable file to compare with.";
+    return "No changes.";
+  }
+
+  function liveControls(spec) {
+    var id = safeId(spec.id);
+    var result = ui.live.get(spec.id);
+    var busy = ui.pulling.has(spec.id);
+    var state = result ? result.status : "checking";
+    var count = changeCount(result);
+    return h("div", { class: "live-row" },
+      h("span", { class: "live-light is-" + state, "aria-hidden": "true" }),
+      h("span", { class: "live-label", text: busy ? "Pulling…" : liveLabel(result) }),
+      result && !busy ? h("button", {
+        type: "button",
+        class: "live-icon " + (isWarning(result) ? "is-warning" : "is-success"),
+        id: "live-" + id,
+        "aria-label": "Details for " + spec.name + ": " + liveLabel(result),
+        "aria-expanded": ui.openLive === spec.id ? "true" : "false",
+        title: liveSummary(result),
+        onclick: function (e) {
+          if (e.stopPropagation) e.stopPropagation();
+          ui.openLive = ui.openLive === spec.id ? null : spec.id;
+          render();
+        }
+      }, (isWarning(result) ? "⚠" : "✓") + (count ? " " + count : "")) : null,
+      h("button", {
+        type: "button",
+        class: "btn btn-small btn-ghost live-pull",
+        id: "pull-" + id,
+        disabled: busy,
+        title: "Download the live spec into the local file. " + GENERATE_NOTE,
+        text: "Pull latest",
+        onclick: function () { pullLatest(spec); }
+      })
+    );
+  }
+
+  function renderLivePopover() {
+    var pop = el.livePopover;
+    var spec = ui.openLive === null ? null : specOf({ specId: ui.openLive });
+    var result = spec && ui.live.get(spec.id);
+    pop.hidden = !result;
+    if (!result) return pop.replaceChildren();
+    var changes = result.report ? result.report.changes : [];
+    var versions = result.report && result.report.fromVersion && result.report.toVersion && result.report.fromVersion !== result.report.toVersion
+      ? " (" + result.report.fromVersion + " → " + result.report.toVersion + ")"
+      : "";
+    var scrolled = pop.scrollTop;
+    pop.replaceChildren(
+      h("div", { class: "live-popover-head" },
+        h("strong", { text: (isWarning(result) ? "⚠ " : "✓ ") + liveLabel(result) }),
+        h("button", { type: "button", class: "link-btn", text: "Close", onclick: closeLivePopover })
+      ),
+      h("p", { class: "live-popover-spec", text: (spec.title || spec.name) + versions }),
+      h("p", { text: liveSummary(result) }),
+      changes.length ? h("ul", { class: "change-list" }, changes.map(changeItem)) : null,
+      result.status === LIVE.failed ? null : h("p", { class: "live-note", text: GENERATE_NOTE }),
+      h("button", {
+        type: "button",
+        class: "link-btn",
+        id: "live-recheck",
+        text: "Check again",
+        onclick: function () { checkLive(spec.id); }
+      })
+    );
+    var anchor = document.getElementById("live-" + safeId(spec.id));
+    if (anchor && anchor.getBoundingClientRect) {
+      var box = anchor.getBoundingClientRect();
+      var width = pop.offsetWidth || 0;
+      var height = pop.offsetHeight || 0;
+      // Beside the icon, so it stays visible; clamped on screen when there is no room.
+      pop.style.left = Math.max(8, Math.min(box.right + 10, window.innerWidth - width - 8)) + "px";
+      pop.style.top = Math.max(8, Math.min(box.top - 12, window.innerHeight - height - 8)) + "px";
+    }
+    pop.scrollTop = scrolled;
+  }
+
+  function closeLivePopover() {
+    if (ui.openLive === null) return;
+    ui.openLive = null;
+    render();
   }
 
   function mergeOperations(updated) {
@@ -255,6 +460,7 @@
     var focusedId = document.activeElement && document.activeElement.id;
     renderStats();
     renderSpecs();
+    renderLivePopover();
     renderMethodChips();
     // Polling must not wipe out what someone is typing into a custom response or delay box.
     if (isEditing()) ui.pendingOps = true;
@@ -332,7 +538,12 @@
         ),
         h("div", { class: "spec-body" },
           h("label", { class: "spec-title", for: id, text: spec.title || spec.name }),
-          h("div", { class: "spec-file", title: spec.file, text: spec.name }),
+          spec.live
+            ? h("dl", { class: "spec-where" },
+                spec.localPath ? [h("dt", { text: "Local" }), h("dd", { title: spec.file, text: spec.localPath })] : null,
+                h("dt", { text: "Live" }), h("dd", { text: spec.live }))
+            : h("div", { class: "spec-file", title: spec.file, text: spec.name }),
+          spec.pullable ? liveControls(spec) : null,
           h("div", { class: "spec-meta" }, meta),
           spec.error ? h("div", { class: "spec-error", text: "Failed to load: " + spec.error }) : null,
           spec.enabled && spec.operationCount > 0
@@ -354,6 +565,18 @@
     });
     if (nodes.length === 0) {
       nodes = [h("li", { class: "group-note", text: "No OpenAPI or Swagger files found." })];
+    }
+    var pullable = ui.data.specs.filter(function (s) { return s.pullable; });
+    if (pullable.length > 1) {
+      nodes.unshift(h("li", { class: "live-all" }, h("button", {
+        type: "button",
+        class: "btn btn-small btn-ghost",
+        id: "pull-all",
+        disabled: ui.pulling.size > 0,
+        title: "Download every live spec into its local file. " + GENERATE_NOTE,
+        text: "Pull all (" + pullable.length + ")",
+        onclick: function () { pullLatest(); }
+      })));
     }
     el.specs.replaceChildren.apply(el.specs, nodes);
   }
@@ -387,6 +610,15 @@
     return haystack.indexOf(q) >= 0;
   }
 
+  function changeItem(c) {
+    return h("li", null,
+      h("span", { class: "sev sev-" + c.severity, text: c.severity }),
+      h("span", { class: "change-op", text: c.operation }),
+      h("span", { text: c.message }),
+      c.location ? h("span", { class: "change-loc", text: c.location }) : null
+    );
+  }
+
   function renderChanges() {
     var reports = (ui.data.changes || []).filter(function (r) { return r.changes.length; });
     if (!reports.length) return null;
@@ -414,14 +646,7 @@
           ontoggle: function (e) { ui.reportOpen.set(reportKey, e.target.open); }
         },
           h("summary", { text: title }),
-          h("ul", { class: "change-list" }, report.changes.map(function (c) {
-            return h("li", null,
-              h("span", { class: "sev sev-" + c.severity, text: c.severity }),
-              h("span", { class: "change-op", text: c.operation }),
-              h("span", { text: c.message }),
-              c.location ? h("span", { class: "change-loc", text: c.location }) : null
-            );
-          }))
+          h("ul", { class: "change-list" }, report.changes.map(changeItem))
         );
       })
     );
@@ -845,6 +1070,11 @@
     ui.logEntries = [];
     renderLog();
   });
+
+  // Clicks inside the popover must not count as outside it, even after a re-render detaches the target.
+  el.livePopover.addEventListener("click", function (e) { if (e.stopPropagation) e.stopPropagation(); });
+  document.addEventListener("click", closeLivePopover);
+  document.addEventListener("keydown", function (e) { if (e.key === "Escape") closeLivePopover(); });
 
   refreshState()
     .catch(function (err) {
