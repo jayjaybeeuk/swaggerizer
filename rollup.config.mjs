@@ -32,6 +32,9 @@ const copyAdminUi = () => ({
   }
 });
 
+// Maps would add to every install and point at sources the package does not ship.
+const noMaps = { sourceMap: false, declarationMap: false };
+
 const input = { index: "src/index.ts", msw: "src/msw.ts", "debug-menu": "src/debug-menu.ts", config: "src/config.ts" };
 
 export default [
@@ -39,23 +42,23 @@ export default [
     input,
     external: isExternal,
     output: [
-      { dir: "dist", format: "cjs", exports: "named", sourcemap: true, entryFileNames: "[name].js", chunkFileNames: "chunks/[name]-[hash].js" },
-      { dir: "dist", format: "es", sourcemap: true, entryFileNames: "[name].mjs", chunkFileNames: "chunks/[name]-[hash].mjs" }
+      { dir: "dist", format: "cjs", exports: "named", entryFileNames: "[name].js", chunkFileNames: "chunks/[name]-[hash].js" },
+      { dir: "dist", format: "es", entryFileNames: "[name].mjs", chunkFileNames: "chunks/[name]-[hash].mjs" }
     ],
     plugins: [
       cleanDist(),
       resolve({ preferBuiltins: true }),
-      typescript({ tsconfig: "./tsconfig.json", declaration: true, declarationDir: "./dist", outDir: "./dist" }),
+      typescript({ tsconfig: "./tsconfig.json", declaration: true, declarationDir: "./dist", outDir: "./dist", ...noMaps }),
       copyAdminUi()
     ]
   },
   {
     input: "src/cli.ts",
     external: isExternal,
-    output: { file: "dist/cli.js", format: "cjs", banner: "#!/usr/bin/env node\n", sourcemap: true },
+    output: { file: "dist/cli.js", format: "cjs", banner: "#!/usr/bin/env node\n" },
     plugins: [
       resolve({ preferBuiltins: true }),
-      typescript({ tsconfig: "./tsconfig.json", declaration: false, declarationMap: false, outDir: "./dist" })
+      typescript({ tsconfig: "./tsconfig.json", declaration: false, outDir: "./dist", ...noMaps })
     ]
   }
 ];
